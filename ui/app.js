@@ -823,6 +823,10 @@ async function boot() {
   S.settings = S.status.settings;
   S.gen = { ...DEFAULT_OPTIONS, ...S.settings.generator };
   S.genValue = generate(S.gen);
+  // Unlocking always lands on the list, ready to search.
+  S.view = 'all';
+  S.draft = S.original = null;
+  S.isNew = false;
   renderShell();
   await refresh();
   $.search.focus();
