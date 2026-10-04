@@ -1,0 +1,86 @@
+{
+  "manifest_version": 3,
+  "name": "NSPM — Password Manager",
+  "short_name": "NSPM",
+  "version": "0.1.0",
+  "description": "Fast autofill, strong passwords and one-click saving. Your vault stays on your device.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxUyuyAGutwhv7RHg4Ovxe8xJqdU/wHHey26aMWmnXeLmmUq2XOgJFBLAGf3HSDNbc2YX2TFtF7KHvF5TPRMIxHNmZhevnhKptM3Wi4GRKC2iOGeMA9JkD+jb8WykJl6Sk0u6CfG3moIeVlE8W2MR+m1qDgHhaXN4gNoa8XizxFlqFy6MZVrfaRdARxRN8EhEoYL6x2FH6YNtUfoUBxENwEkF7UbOgVT41OCmkiR/kn59a5YUm/dKgtwN2k2T7qi9QmznuvPu5V8nWk8PToqaX9x3ML/ja9tJFqk60ZOZK4neAcLoDmplSGUTfR/j1aLASE6FcQar/VA/C8011aEOOwIDAQAB",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "NSPM",
+    "default_icon": {
+      "16": "icons/icon-locked-16.png",
+      "32": "icons/icon-locked-32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "storage",
+    "contextMenus",
+    "webNavigation",
+    "activeTab",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "lib/secrets.js"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "use_dynamic_url": true
+    }
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+K",
+        "mac": "Command+Shift+K"
+      },
+      "description": "Open NSPM"
+    },
+    "fill-login": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+L",
+        "mac": "Command+Shift+L"
+      },
+      "description": "Fill the login for this site"
+    },
+    "fill-password": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+9",
+        "mac": "Command+Shift+9"
+      },
+      "description": "Generate and fill a new password"
+    }
+  }
+}
