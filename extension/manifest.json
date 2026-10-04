@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "description": "Fast autofill, strong passwords and one-click saving. Your vault stays on your device.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxUyuyAGutwhv7RHg4Ovxe8xJqdU/wHHey26aMWmnXeLmmUq2XOgJFBLAGf3HSDNbc2YX2TFtF7KHvF5TPRMIxHNmZhevnhKptM3Wi4GRKC2iOGeMA9JkD+jb8WykJl6Sk0u6CfG3moIeVlE8W2MR+m1qDgHhaXN4gNoa8XizxFlqFy6MZVrfaRdARxRN8EhEoYL6x2FH6YNtUfoUBxENwEkF7UbOgVT41OCmkiR/kn59a5YUm/dKgtwN2k2T7qi9QmznuvPu5V8nWk8PToqaX9x3ML/ja9tJFqk60ZOZK4neAcLoDmplSGUTfR/j1aLASE6FcQar/VA/C8011aEOOwIDAQAB",
-  "minimum_chrome_version": "116",
+  "minimum_chrome_version": "120",
   "icons": {
     "16": "icons/icon-16.png",
     "32": "icons/icon-32.png",
@@ -27,6 +27,7 @@
   "permissions": [
     "nativeMessaging",
     "storage",
+    "alarms",
     "contextMenus",
     "webNavigation",
     "activeTab",

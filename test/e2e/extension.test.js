@@ -192,3 +192,71 @@ test('locked vault: badge offers unlock, popup unlocks', { skip }, async () => {
   await shot(popup, 'popup-search');
   await popup.close();
 });
+
+test('popup: inline "Add login" form saves with the generated password', { skip }, async () => {
+  const sitePage = await ctx.newPage();
+  await sitePage.goto(`${site.origin}/welcome`);
+  const popup = await ctx.newPage();
+  await popup.goto(`chrome-extension://${EXTENSION_ID}/popup.html?window=1`);
+  // The popup reads the active tab; make it the site page, not the popup itself.
+  await sitePage.bringToFront();
+  await popup.reload();
+  await popup.locator('.foot .btn', { hasText: 'Add login' }).waitFor({ timeout: 15000 });
+  assert.match(await popup.locator('.lockstate').innerText(), /Unlocked/);
+  const generated = await popup.locator('.gen .pw').textContent();
+  await popup.setViewportSize({ width: 370, height: 520 });
+  await shot(popup, 'popup-site');
+  await popup.locator('.foot .btn', { hasText: 'Add login' }).click();
+  const form = popup.locator('form.add');
+  await form.waitFor();
+  await shot(popup, 'popup-add-login');
+  await popup.emulateMedia({ colorScheme: 'dark' });
+  await shot(popup, 'popup-add-login-dark');
+  await popup.emulateMedia({ colorScheme: 'light' });
+  await form.locator('input').fill('dave@example.com');
+  await form.locator('button.primary').click();
+  await form.waitFor({ state: 'detached' });
+  const { entries } = await rpc('entries.list', { query: 'dave' });
+  assert.equal(entries.length, 1);
+  const { entry } = await rpc('entries.get', { id: entries[0].id });
+  assert.equal(entry.password, generated);
+  // The new login shows in the "This site" section right away.
+  assert.match(await popup.locator('.sec', { hasText: 'This site' }).innerText(), /dave@example\.com/);
+  await popup.close();
+  await sitePage.close();
+});
+
+test('popup on a non-web tab explains there is nothing to fill', { skip }, async () => {
+  const popup = await ctx.newPage();
+  await popup.goto(`chrome-extension://${EXTENSION_ID}/popup.html?window=1`);
+  await popup.locator('input[type=search]').waitFor({ timeout: 15000 });
+  await popup.locator('.empty', { hasText: 'Not a web page' }).waitFor();
+  assert.equal(await popup.locator('.foot .btn', { hasText: 'Add login' }).count(), 0);
+  await popup.close();
+});
+
+test('copying an API key offers to save it', { skip }, async () => {
+  // An earlier test remembered "manual" for saving on this site; go back to asking.
+  await rpc('policy.set', { url: `${site.origin}/keys`, action: 'save', mode: null });
+  const page = await ctx.newPage();
+  await page.goto(`${site.origin}/keys`);
+  await page.waitForTimeout(800); // the content script runs in an isolated world; give it time to fetch the site state
+  await page.evaluate(() => {
+    const r = document.createRange();
+    r.selectNodeContents(document.getElementById('key'));
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await page.keyboard.press('Control+c');
+  const card = ui(page).locator('.card');
+  await card.waitFor({ timeout: 10000 });
+  assert.match(await card.innerText(), /Save this API key\?/);
+  assert.match(await card.innerText(), /Stripe/);
+  await shot(page, 'apikey-prompt');
+  await card.locator('button.primary').click();
+  await ui(page).locator('.toast').waitFor();
+  const { entries } = await rpc('entries.list', { type: 'apikey' });
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].service, 'Stripe');
+  await page.close();
+});

@@ -27,6 +27,7 @@
 
   const TEXTISH = new Set(['text', 'email', 'tel', 'url', '']);
   const NOT_USERNAME = /search|captcha|otp|one.?time|verification|code|coupon|promo|zip|postal|city|phone.?code|amount|quantity/i;
+  const NOT_USERNAME_AC = /^(?:cc-|address|street-address|postal-code|tel|name|given-name|family-name|organization)/; // autocomplete tokens that are never a username
   const NEW_HINT = /new|confirm|repeat|retype|again|verify|register|signup|sign.?up|create|choose/i;
   const CURRENT_HINT = /current|old|existing/i;
   const knownPasswords = new WeakSet(); // fields that were type=password at some point ("show password" toggles)
@@ -56,7 +57,8 @@
     if (el.tagName !== 'INPUT' || !TEXTISH.has(el.type) || isPasswordField(el)) return false;
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
     if (/username|email/.test(ac)) return true;
-    if (ac === 'one-time-code' || ac === 'off' && NOT_USERNAME.test(attrs(el))) return false;
+    if (ac === 'one-time-code' || NOT_USERNAME_AC.test(ac.replace(/^(?:section-\S+\s+)?(?:shipping|billing)\s+/, ''))) return false;
+    if (el.maxLength > 0 && el.maxLength <= 3) return false; // country codes, CVC-like fields
     if (NOT_USERNAME.test(attrs(el))) return false;
     return true;
   }
@@ -341,6 +343,7 @@
     node.style.top = `${below + h > innerHeight && r.top - h - 6 > 0 ? r.top - h - 6 : below}px`;
   }
 
+  const BANNER_TTL = 90 * 1000; // unanswered banners go away on their own
   function showCard(node, anchor) {
     closeCard();
     node.classList.add('card');
@@ -348,6 +351,7 @@
     ui().append(node);
     openCard = { node, anchor };
     if (anchor) positionCard(node, anchor);
+    else setTimeout(() => openCard?.node === node && closeCard(), BANNER_TTL);
   }
 
   document.addEventListener('mousedown', (e) => {
@@ -377,9 +381,12 @@
   // --- the three prompts --------------------------------------------------------------------
 
   /** Offer to fill one of the saved logins. */
+  let lockedShown = false; // the "locked" card nags once per page load; the badge still opens it
   function showFill(anchor, explicit = false) {
     if (!state) return;
     if (state.locked) {
+      if (!explicit && lockedShown) return;
+      lockedShown = true;
       return showCard(el('div', {}, head('NSPM is locked'), el('div', { class: 'row' }, el('span', { class: 'muted' }, 'Unlock to fill your login.'), el('button', { class: 'btn primary', onclick: () => (closeCard(), send({ type: 'open-popup' })) }, 'Unlock'))), anchor);
     }
     const logins = state.logins || [];
@@ -535,9 +542,11 @@
   // --- developer: notice API keys being copied from dashboards -----------------------------
 
   let secretsLib = null;
-  document.addEventListener('copy', async () => {
+  document.addEventListener('copy', async (e) => {
     if (!state || state.locked || state.policies?.save?.mode === 'manual') return;
     const a = document.activeElement;
+    // Not from our own prompts, and never a password someone is copying out of a field.
+    if ((hostEl && e.composedPath().includes(hostEl)) || a === hostEl || (a instanceof HTMLInputElement && (a.type === 'password' || knownPasswords.has(a)))) return;
     let text = String(getSelection() || '');
     if (!text && a instanceof HTMLInputElement) text = a.value.slice(a.selectionStart ?? 0, a.selectionEnd ?? a.value.length) || a.value;
     text = text.trim();

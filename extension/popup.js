@@ -35,6 +35,7 @@ const PATHS = {
   copy: 'M9 9h10v10H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
   lock: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z',
+  unlock: 'M7 11V8a5 5 0 0 1 9.5-2M5 11h14v10H5z',
   refresh: 'M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7',
   external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
   key: 'M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 1 15 7z',
@@ -132,7 +133,7 @@ function showUnlock(initialized) {
       btn.disabled = false;
       btn.textContent = 'Unlock';
     }
-  } }, logo(), h('p', {}, 'Unlock to fill and save passwords.'), pw, err, btn);
+  } }, h('div', { class: 'gatehead' }, logo(), h('span', { class: 'lockstate static' }, icon('lock'), 'Locked')), h('p', {}, 'Unlock to fill and save passwords.'), pw, err, btn);
   app.replaceChildren(form);
   pw.focus();
 }
@@ -172,13 +173,18 @@ async function loadSite() {
 }
 
 const siteBox = h('div');
+const addBox = h('div');
 const pendingBox = h('div');
 const resultsBox = h('div');
 const genBox = h('div', { class: 'sec' });
 
 function renderSite() {
   siteBox.replaceChildren();
-  if (!S.site) return;
+  if (!S.site) {
+    // chrome://, the new tab page, PDFs, …: nothing to fill here, say so instead of showing nothing.
+    if (S.tab) siteBox.append(h('div', { class: 'sec' }, h('div', { class: 'empty' }, 'Not a web page — nothing to fill here. Search the vault or copy a new password.')));
+    return;
+  }
   const logins = S.site.logins || [];
   siteBox.append(
     h('div', { class: 'sec' },
@@ -287,24 +293,41 @@ async function main() {
   const top = h('div', { class: 'top' },
     h('div', { class: 'searchwrap' }, icon('search'), input),
     h('button', { class: 'icon', title: 'Open vault', onclick: openVault }, icon('external')),
-    h('button', { class: 'icon', title: 'Lock', onclick: async () => (await rpc('vault.lock'), main()) }, icon('lock')));
+    h('button', { class: 'lockstate', title: 'Lock the vault', onclick: async () => (await rpc('vault.lock'), main()) }, icon('unlock'), h('span', {}, 'Unlocked')));
   const foot = h('div', { class: 'foot' },
-    S.site ? h('button', { class: 'btn', onclick: addForSite }, icon('plus'), ' Add login') : null,
+    S.site ? h('button', { class: 'btn', onclick: () => renderAdd(true) }, icon('plus'), ' Add login') : null,
     h('button', { class: 'btn', onclick: openVault }, 'Open vault'));
-  app.replaceChildren(top, pendingBox, resultsBox, siteBox, genBox, foot);
+  app.replaceChildren(top, pendingBox, resultsBox, addBox, siteBox, genBox, foot);
   renderSite();
   renderPending();
   await renderGen();
   input.focus();
 }
 
-async function addForSite() {
-  const username = prompt(`Username for ${S.site.site}:`) ?? null;
-  if (username === null) return;
-  const { entry } = await rpc('entries.create', { entry: { type: 'login', url: S.tab.url, username, password: S.gen.password } });
-  toast(`Saved ${entry.title} with the generated password`);
-  await loadSite();
-  renderSite();
+/** Inline "Add login" form: a username plus the password currently shown in the generator. */
+function renderAdd(open) {
+  addBox.replaceChildren();
+  if (!open || !S.site) return;
+  const user = h('input', { type: 'text', placeholder: 'Username or email', autocomplete: 'off', spellcheck: 'false' });
+  const err = h('div', { class: 'err' });
+  const save = h('button', { class: 'btn primary', type: 'submit' }, 'Save with generated password');
+  const form = h('form', { class: 'sec add', onsubmit: async (e) => {
+    e.preventDefault();
+    save.disabled = true;
+    try {
+      const { entry } = await rpc('entries.create', { entry: { type: 'login', url: S.tab.url, username: user.value.trim(), password: S.gen.password } });
+      toast(`Saved ${entry.title} with the generated password`);
+      renderAdd(false);
+      await loadSite();
+      renderSite();
+    } catch (ex) {
+      err.textContent = ex.message;
+      save.disabled = false;
+    }
+  } }, h('h2', {}, 'Add login for ', h('span', { class: 'site' }, S.site.site)), user, err,
+    h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => renderAdd(false) }, 'Cancel'), save));
+  addBox.append(form);
+  user.focus();
 }
 
 main().catch((e) => (e.code === 'NO_HOST' ? showNoHost(e.message) : toast(e.message, true)));

@@ -23,7 +23,8 @@ button, input, select { font: inherit; color: inherit; }
 .sec h2 { margin: 2px 2px 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .sec h2 .site { text-transform: none; letter-spacing: 0; font-weight: 600; color: var(--text); font-size: 12.5px; }
 .item { display: flex; align-items: center; gap: 9px; padding: 6px 4px; border-radius: 8px; }
-.item:hover, .item.sel { background: var(--panel-2); }
+.item:hover { background: var(--panel-2); }
+.item.sel { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
 .item .meta { flex: 1; min-width: 0; }
 .item .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .s { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -31,6 +32,7 @@ button, input, select { font: inherit; color: inherit; }
 .av svg { width: 15px; height: 15px; }
 .btn { height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; font-weight: 500; white-space: nowrap; }
 .btn:hover { background: var(--panel-2); }
+.btn svg { width: 14px; height: 14px; vertical-align: -3px; margin-right: 2px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .btn.primary:hover { filter: brightness(1.08); }
 .btn.block { width: 100%; height: 36px; }
@@ -45,6 +47,18 @@ button, input, select { font: inherit; color: inherit; }
 .pending { background: var(--accent-soft); }
 .pending .row { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
 .pending label { margin-right: auto; font-size: 12px; display: flex; gap: 5px; align-items: center; }
+.lockstate { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px 0 7px; border: 1px solid var(--line); border-radius: 99px; background: transparent; color: var(--good); font-size: 12px; font-weight: 600; cursor: pointer; flex: none; }
+.lockstate:hover { background: var(--panel-2); color: var(--text); }
+.lockstate svg { width: 14px; height: 14px; }
+.lockstate.static { color: var(--muted); cursor: default; margin-left: auto; }
+.lockstate.static:hover { background: transparent; color: var(--muted); }
+.gatehead { display: flex; align-items: center; }
+.add { background: var(--accent-soft); display: grid; gap: 6px; }
+.add input { height: 34px; border-radius: 8px; border: 1px solid var(--line); padding: 0 10px; background: var(--bg); outline: none; }
+.add input:focus { border-color: var(--accent); }
+.add .row { display: flex; gap: 6px; justify-content: flex-end; }
+.add .err { color: var(--bad); font-size: 12px; }
+.add .err:empty { display: none; }
 .gate { padding: 22px 18px; display: grid; gap: 10px; }
 .gate h1 { margin: 0; font-size: 18px; }
 .gate p { margin: 0; color: var(--muted); }

@@ -37,6 +37,9 @@ export function startSite() {
           '<div><input id="u" placeholder="Username"><input id="p" type="password" placeholder="Password"><button id="go">Log in</button></div>';
           document.getElementById('go').onclick = () => { document.getElementById('app').textContent = 'Logged in'; }; }, 300);
       </script>`));
+    } else if (url.pathname === '/keys') {
+      // A developer dashboard showing an API key to copy.
+      res.end(page('API keys', `<h1>Your API keys</h1><p>Secret key: <code id="key">sk_live_abcdefghijklmnopqrstuvwx</code></p>`));
     } else {
       res.end(page('Welcome', '<h1>Welcome!</h1>'));
     }

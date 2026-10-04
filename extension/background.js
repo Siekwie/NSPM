@@ -34,6 +34,7 @@ function connect() {
   });
   port.postMessage({ type: 'subscribe' });
   state = { ...state, connected: true, hostError: '' };
+  updateBadge(); // a reconnect inside rpc() must also refresh the icon
   return port;
 }
 
@@ -236,7 +237,10 @@ async function handlePopup(msg) {
 }
 
 // --- clipboard clearing (popup closes immediately, so the worker does it) -----------------
+// A setTimeout is the fast path while the worker is alive; the alarm guarantees the clear
+// even if the worker gets suspended in between (alarms fire at >= 30 s granularity).
 
+const CLIP_ALARM = 'nspm-clear-clipboard';
 let clipTimer = null;
 async function scheduleClipboardClear() {
   let seconds = 30;
@@ -244,11 +248,22 @@ async function scheduleClipboardClear() {
     seconds = (await rpc('settings.get')).settings.clipboardClearSeconds;
   } catch {}
   clearTimeout(clipTimer);
-  if (seconds > 0) clipTimer = setTimeout(clearClipboard, seconds * 1000);
+  await chrome.alarms.clear(CLIP_ALARM).catch(() => {});
+  if (seconds > 0) {
+    clipTimer = setTimeout(clearClipboard, seconds * 1000);
+    chrome.alarms.create(CLIP_ALARM, { delayInMinutes: Math.max(0.5, seconds / 60) });
+  }
   return { seconds };
 }
 
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name !== CLIP_ALARM) return;
+  clearTimeout(clipTimer); // the fast path may already have run; clearing twice is harmless
+  clearClipboard();
+});
+
 async function clearClipboard() {
+  clipTimer = null;
   try {
     if (!(await chrome.offscreen.hasDocument())) {
       await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['CLIPBOARD'], justification: 'Clear copied passwords from the clipboard' });
@@ -334,7 +349,16 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
-// Connect early so the icon reflects the lock state.
+// Connect early so the icon reflects the lock state. If the host is missing the worker will
+// simply be suspended later; every rpc() (popup, content script, alarm) reconnects on demand,
+// and the pending-prompt / generated-password state lives in chrome.storage.session, not here.
 try {
   connect();
-} catch {}
+} catch {
+  updateBadge();
+}
+chrome.runtime.onStartup.addListener(() => {
+  try {
+    connect();
+  } catch {}
+});
