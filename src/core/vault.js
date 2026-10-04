@@ -1,7 +1,7 @@
 // The decrypted vault model and all operations on it. Pure functions over plain JSON so the
 // same logic works in the agent, in tests and for sync merges.
 
-import { siteKey, urlMatches, normalizeLoginUrl, displayHost, parseUrl } from './domain.js';
+import { siteKey, urlMatches, normalizeLoginUrl, displayHost, parseUrl, isUnsafeScheme } from './domain.js';
 import { detectSecret, toEnvName, maskSecret } from './secrets.js';
 import { searchEntries } from './search.js';
 import { DEFAULT_OPTIONS as GENERATOR_DEFAULTS } from './generator.js';
@@ -51,7 +51,8 @@ export function buildEntry(input = {}, now = Date.now()) {
     id: input.id || newId(),
     type,
     title: str(input.title, 300).trim(),
-    urls: list(input.urls ?? input.url),
+    // javascript:/data: are dropped for every type: the UI renders urls[0] as a link.
+    urls: list(input.urls ?? input.url).filter((u) => !isUnsafeScheme(u)),
     notes: str(input.notes, 100000),
     tags: normalizeTags(input.tags),
     fields: normalizeFields(input.fields),
@@ -106,7 +107,9 @@ export function updateEntry(data, id, patch = {}, now = Date.now()) {
     next.history.unshift({ value: old[key], changedAt: now });
     next.history = next.history.slice(0, HISTORY_LIMIT);
   }
-  if (old.deleted && patch.deleted === undefined) next.deleted = old.deleted;
+  // buildEntry drops `deleted`. Editing a trashed entry keeps it in the trash (the UI sends
+  // the whole entry back as the patch); only an explicit null/false/0 restores it.
+  if (old.deleted && !(patch.deleted === null || patch.deleted === false || patch.deleted === 0)) next.deleted = old.deleted;
   data.entries[id] = next;
   return next;
 }

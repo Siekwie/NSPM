@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generate, generatePassphrase, estimateStrength, entropyOf, randomInt } from '../src/core/generator.js';
-import { siteOf, siteKey, urlMatches, displayHost } from '../src/core/domain.js';
+import { siteOf, siteKey, urlMatches, displayHost, parseUrl, isUnsafeScheme } from '../src/core/domain.js';
 import { detectSecret, looksSecret, maskSecret, toEnvName } from '../src/core/secrets.js';
 import { parseDotenv, findReferences, substitute, serialize, makeReference } from '../src/core/envfile.js';
 import { searchEntries, scoreText } from '../src/core/search.js';
@@ -56,6 +56,23 @@ test('domain matching', () => {
   assert.ok(!urlMatches('https://a.github.io', 'https://b.github.io'));
   assert.ok(!urlMatches('http://localhost:3000', 'http://localhost:4000'));
   assert.equal(displayHost('https://www.example.com/a'), 'example.com');
+});
+
+test('domain: javascript:/data: URLs are rejected, browser pages still parse', () => {
+  for (const bad of ['javascript:alert(1)', 'JavaScript:void(0)', 'javascript://example.com/%0aalert(1)', 'data:text/html,hi', ' java\tscript:alert(1)', 'vbscript:x']) {
+    assert.ok(isUnsafeScheme(bad), bad);
+    assert.equal(parseUrl(bad), null, bad);
+    assert.equal(siteKey(bad), '', bad);
+  }
+  assert.ok(!isUnsafeScheme('https://example.com/?q=javascript:'));
+  assert.ok(parseUrl('chrome://extensions') && parseUrl('about:blank') && parseUrl('file:///tmp/x.html'));
+  assert.equal(siteKey('about:blank'), '');
+  assert.equal(siteKey('file:///tmp/x.html'), '');
+  // Never stored on any entry type (the UI renders urls[0] as a link).
+  const login = V.buildEntry({ type: 'login', urls: ['javascript:alert(1)', 'https://a.com'], username: 'u', password: 'p' });
+  assert.deepEqual(login.urls, ['https://a.com']);
+  assert.deepEqual(V.buildEntry({ type: 'note', url: 'data:text/html,x', notes: 'n' }).urls, []);
+  assert.deepEqual(V.buildEntry({ type: 'apikey', urls: ['javascript:1'], secret: 'abc' }).urls, []);
 });
 
 test('secret detection', () => {
@@ -118,6 +135,45 @@ test('vault: CRUD, history, trash, capture classification', () => {
   assert.ok(d.entries[e.id].purged);
 });
 
+test('vault: editing a trashed entry keeps it in the trash unless explicitly restored', () => {
+  const d = V.emptyVault();
+  const e = V.addEntry(d, { url: 'https://github.com', username: 'me', password: 'one' });
+  V.deleteEntry(d, e.id);
+  const full = { ...V.getEntry(d, e.id), notes: 'edited' }; // the UI sends the whole entry back
+  V.updateEntry(d, e.id, full);
+  assert.ok(d.entries[e.id].deleted, 'patch with deleted set keeps it deleted');
+  V.updateEntry(d, e.id, { notes: 'again' });
+  assert.ok(d.entries[e.id].deleted, 'patch without deleted keeps it deleted');
+  assert.equal(V.liveEntries(d).length, 0);
+  V.updateEntry(d, e.id, { deleted: null });
+  assert.equal(d.entries[e.id].deleted, undefined, 'explicit null restores');
+  V.deleteEntry(d, e.id);
+  V.updateEntry(d, e.id, { deleted: false });
+  assert.equal(V.liveEntries(d).length, 1, 'explicit false restores');
+});
+
+test('vault: tombstones never crash list / search / summarize / fingerprint / stats', () => {
+  const d = V.emptyVault();
+  const gone = V.addEntry(d, { url: 'https://gone.com', username: 'g', password: 'x' }, 1000);
+  V.addEntry(d, { url: 'https://kept.com', username: 'k', password: 'y' }, 1000);
+  V.deleteEntry(d, gone.id, 1000);
+  assert.equal(V.purgeTrash(d, 1000 + V.TRASH_DAYS * 86400000 + 1), 1);
+  assert.deepEqual(Object.keys(d.entries[gone.id]).sort(), ['deleted', 'id', 'purged', 'updatedAt']);
+  assert.equal(V.search(d, '').length, 1);
+  assert.equal(V.search(d, 'gone').length, 0);
+  assert.equal(V.search(d, '', { trash: true }).length, 0);
+  assert.equal(V.search(d, '', { tag: 'x' }).length, 0);
+  assert.equal(V.loginsFor(d, 'https://gone.com').length, 0);
+  assert.equal(V.stats(d).total, 1);
+  assert.equal(V.stats(d).trash, 0);
+  assert.ok(!V.findByReference(d, 'gone'));
+  assert.doesNotThrow(() => V.summarize(d.entries[gone.id]));
+  assert.match(V.vaultFingerprint(d), new RegExp(gone.id));
+  const m = V.mergeVaults(d, structuredClone(d));
+  assert.ok(m.entries[gone.id].purged);
+  assert.equal(V.search(m, '').length, 1);
+});
+
 test('vault: api keys and references', () => {
   const d = V.emptyVault();
   const k = V.addEntry(d, { type: 'apikey', secret: 'sk_live_' + 'x'.repeat(24), tags: 'acme, billing' });
@@ -171,6 +227,14 @@ test('importers: chrome csv, bitwarden json, roundtrip', () => {
   assert.equal(r.skipped, 1);
   assert.equal(r.entries[0].title, 'Git, Hub');
   assert.equal(r.entries[0].password, 'p"w');
+  // KeePass CSV export headers; 1Password's NotesPlain / Website.
+  const kp = importCsv('"Account","Login Name","Password","Web Site","Comments"\n"GitHub","me","pw","https://github.com/","hi there"\n');
+  assert.equal(kp.format, 'keepass');
+  assert.deepEqual(kp.entries[0], { type: 'login', title: 'GitHub', urls: ['https://github.com/'], username: 'me', password: 'pw', notes: 'hi there', tags: '' });
+  const op = importCsv('Title,Website,Username,Password,NotesPlain\nA,https://a.com,u,p,note\n');
+  assert.equal(op.format, '1password');
+  assert.equal(op.entries[0].notes, 'note');
+  assert.equal(op.entries[0].urls[0], 'https://a.com');
   const bw = importJson(JSON.stringify({ folders: [{ id: 'f', name: 'Work' }], items: [{ type: 1, name: 'A', folderId: 'f', login: { username: 'u', password: 'p', uris: [{ uri: 'https://a.com' }] } }] }));
   assert.equal(bw.entries[0].tags[0], 'Work');
   const d = V.emptyVault();

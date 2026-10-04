@@ -24,6 +24,7 @@ export class SyncClient {
     this.fetch = fetchImpl;
     this.running = null;
     this.timer = null;
+    this.intervalMs = 0; // remembered by start() so configure() can restart the timer after disable()
   }
 
   config() {
@@ -77,6 +78,7 @@ export class SyncClient {
       if (res.status === 401) throw new SyncError('Sync token rejected', 'UNAUTHORIZED', 401);
       if (res.status === 402 || json.plan !== 'pro') throw new SyncError('This account has no active NSPM Pro plan', 'PAYMENT_REQUIRED', 402);
       this.saveConfig({ url: u.origin, token, account: json.email || '' });
+      if (!this.timer && this.intervalMs) this.start(this.intervalMs); // disable() stopped it
       return this.status();
     } catch (e) {
       this.saveConfig(prev);
@@ -166,12 +168,14 @@ export class SyncClient {
 
   /** Background sync while unlocked: every few minutes and shortly after local changes. */
   start(intervalMs = 5 * 60 * 1000) {
+    this.intervalMs = intervalMs;
     clearInterval(this.timer);
     this.timer = setInterval(() => this.auto(), intervalMs);
     this.timer.unref?.();
   }
 
   auto() {
+    // Also called from the agent's change debounce and vault.unlock, timer or not.
     if (!this.config()?.url || !this.store.unlocked) return;
     this.sync().catch(() => {});
   }

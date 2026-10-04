@@ -36,6 +36,32 @@ export class VaultStore extends EventEmitter {
     return JSON.parse(fs.readFileSync(this.p.vault, 'utf8'));
   }
 
+  /**
+   * The vault file, or the one-step backup when the main file is unreadable (truncated
+   * write, disk error). Returns { file, fromBackup }; a wrong password is never involved here.
+   */
+  readFileOrBackup() {
+    let main;
+    try {
+      main = this.readFile();
+      if (main?.format === 'nspm-vault') return { file: main, fromBackup: false };
+      main = new Error('Not an NSPM vault file');
+    } catch (e) {
+      main = e;
+    }
+    let backup;
+    try {
+      backup = JSON.parse(fs.readFileSync(this.p.backup, 'utf8'));
+    } catch (e) {
+      backup = e;
+    }
+    if (backup?.format === 'nspm-vault') {
+      console.error(`nspm: ${this.p.vault} is unreadable (${main.message}); using the backup ${this.p.backup}`);
+      return { file: backup, fromBackup: true };
+    }
+    throw new Error(`Vault file ${this.p.vault} is unreadable (${main.message}) and the backup ${this.p.backup} is ${backup instanceof Error ? 'missing or unreadable' : 'not a vault file'}. Restore vault.nspm from a backup.`);
+  }
+
   async init(password) {
     if (this.exists()) throw new Error('A vault already exists');
     if (!password || password.length < 8) throw new Error('Use a master password with at least 8 characters');
@@ -50,13 +76,14 @@ export class VaultStore extends EventEmitter {
 
   async unlock(password) {
     if (!this.exists()) throw Object.assign(new Error('No vault yet'), { code: 'NO_VAULT' });
-    const file = this.readFile();
+    const { file, fromBackup } = this.readFileOrBackup();
     const dek = await C.unwrapKey(file, password);
     this.data = C.decryptVault(file, dek);
     this.header = C.headerOf(file);
     this.dek = dek;
-    // Housekeeping on unlock: drop trash older than 30 days.
-    if (V.purgeTrash(this.data)) await this.save();
+    // Housekeeping on unlock: drop trash older than 30 days. A recovered backup is written
+    // back as the main file right away (save() copies the broken file to .bak first).
+    if (V.purgeTrash(this.data) || fromBackup) await this.save();
     this.emit('unlock');
   }
 
@@ -104,7 +131,7 @@ export class VaultStore extends EventEmitter {
   async changePassword(current, next) {
     this.require();
     if (!next || next.length < 8) throw new Error('Use a master password with at least 8 characters');
-    await C.unwrapKey(this.readFile(), current); // proves knowledge of the current password
+    await C.unwrapKey(this.header, current); // proves knowledge of the current password
     const header = await C.wrapKey(this.header.vaultId, this.dek, next, this.kdf);
     this.header = { ...header, rev: this.header.rev };
     await this.save();

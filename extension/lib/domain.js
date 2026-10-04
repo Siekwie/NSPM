@@ -31,15 +31,26 @@ const MULTI_SUFFIXES = new Set(
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
 
+/**
+ * Schemes a browser executes instead of navigating to. No login lives there, and the UI
+ * renders stored URLs as links, so they are never parsed or stored. Browsers strip
+ * tab/newline from URLs before parsing ("java\tscript:"), so we do the same first.
+ */
+export function isUnsafeScheme(input) {
+  const m = /^[\s\x00-\x1f]*([a-z0-9+.-]+):/i.exec(String(input ?? '').replace(/[\t\n\r]/g, ''));
+  return !!m && /^(javascript|data|vbscript)$/i.test(m[1]);
+}
+
 /** Parse anything URL-ish ("github.com", "https://x.y/z") into a URL or null. */
 export function parseUrl(input) {
   if (!input || typeof input !== 'string') return null;
   let s = input.trim();
-  if (!s) return null;
+  if (!s || isUnsafeScheme(s)) return null;
   if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
   try {
     const u = new URL(s);
-    if (!u.hostname && !/^(chrome|about|data|file|javascript)/.test(u.protocol)) return null;
+    // chrome:/about:/file: pages parse (so siteKey() is '' for them) but never match a login.
+    if (!u.hostname && !/^(chrome|about|file)/.test(u.protocol)) return null;
     return u;
   } catch {
     return null;

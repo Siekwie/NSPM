@@ -40,12 +40,13 @@ export function toCsv(rows) {
 }
 
 // Header aliases per field, lower-case. First match wins.
+// KeePass: Account, Login Name, Password, Web Site, Comments · 1Password: Title, Website, Username, Password, Notes/NotesPlain
 const COLUMNS = {
-  title: ['name', 'title', 'item name'],
+  title: ['name', 'title', 'item name', 'account'],
   url: ['url', 'login_uri', 'website', 'web site', 'origin', 'login url', 'hostname'],
   username: ['username', 'login_username', 'user', 'login', 'email', 'login name'],
   password: ['password', 'login_password', 'pass'],
-  notes: ['note', 'notes', 'extra', 'comments'],
+  notes: ['note', 'notes', 'notesplain', 'extra', 'comments'],
   tags: ['folder', 'grouping', 'tags', 'group', 'category'],
   totp: ['login_totp', 'totp', 'otpauth', 'one-time password'],
   type: ['type'],
@@ -62,7 +63,7 @@ export function importCsv(text) {
     if (idx !== undefined) col[field] = idx;
   }
   if (col.password === undefined && col.url === undefined) throw new Error('Unrecognised CSV: expected a header with url / username / password columns');
-  const format = header.includes('login_uri') ? 'bitwarden' : header.includes('grouping') ? 'lastpass' : header.includes('httprealm') ? 'firefox' : 'chrome';
+  const format = header.includes('login_uri') ? 'bitwarden' : header.includes('grouping') ? 'lastpass' : header.includes('httprealm') ? 'firefox' : header.includes('web site') ? 'keepass' : header.includes('notesplain') ? '1password' : 'chrome';
   const entries = [];
   let skipped = 0;
   for (const r of rows.slice(1)) {

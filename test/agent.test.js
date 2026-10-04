@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { Agent } from '../src/agent/server.js';
-import { AgentClient } from '../src/agent/client.js';
+import { spawn } from 'node:child_process';
+import { Agent, ping } from '../src/agent/server.js';
+import { AgentClient, connect } from '../src/agent/client.js';
 import { createSyncServer } from '../src/sync-server/server.js';
 import { readJson } from '../src/agent/paths.js';
 
@@ -212,5 +213,105 @@ test('sync: paid gate, two devices converge, password change propagates', async 
     assert.equal((await B.call('entries.list')).entries.length, 2);
   } finally {
     server.close();
+  }
+});
+
+test('unlock verifies the password even when another client already unlocked', async () => {
+  const a = await startAgent();
+  await a.call('vault.init', { password: 'correct horse battery' });
+  assert.ok(a.store.unlocked);
+  await assert.rejects(a.call('vault.unlock', { password: 'nope' }), { code: 'WRONG_PASSWORD' });
+  assert.equal(a.failures, 1, 'back-off applies');
+  assert.ok(a.store.unlocked, 'a wrong password does not lock the vault');
+  a.failures = 0;
+  await a.call('vault.unlock', { password: 'correct horse battery' });
+  assert.equal(a.failures, 0);
+});
+
+test('corrupted vault.nspm falls back to the backup and repairs the main file', async () => {
+  const a = await startAgent();
+  await a.call('vault.init', { password: 'correct horse battery' });
+  await a.call('entries.create', { entry: { url: 'https://github.com', username: 'me', password: 'pw1' } });
+  await a.call('entries.create', { entry: { url: 'https://gitlab.com', username: 'me', password: 'pw2' } });
+  await a.call('vault.lock');
+  const good = fs.readFileSync(a.p.vault, 'utf8');
+  const errors = [];
+  const orig = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  try {
+    fs.writeFileSync(a.p.vault, good.slice(0, 100)); // truncated write
+    await assert.rejects(a.call('vault.unlock', { password: 'nope' }), { code: 'WRONG_PASSWORD' }, 'wrong password is still reported as such');
+    a.failures = 0;
+    await a.call('vault.unlock', { password: 'correct horse battery' });
+    assert.equal((await a.call('entries.list')).entries.length, 1, 'the backup is one save behind');
+    assert.ok(errors.some((l) => /backup/.test(l)), 'logs that the backup was used');
+    assert.equal(JSON.parse(fs.readFileSync(a.p.vault, 'utf8')).format, 'nspm-vault', 'main file written back');
+    await a.call('vault.lock');
+    errors.length = 0;
+    await a.call('vault.unlock', { password: 'correct horse battery' });
+    assert.equal(errors.length, 0, 'no fallback needed any more');
+    await a.call('vault.lock');
+    fs.writeFileSync(a.p.vault, '{"format":"something-else"}');
+    fs.writeFileSync(a.p.backup, 'garbage');
+    await assert.rejects(a.call('vault.unlock', { password: 'correct horse battery' }), /unreadable.*backup/);
+  } finally {
+    console.error = orig;
+    fs.writeFileSync(a.p.vault, good);
+  }
+});
+
+test('sync: periodic timer restarts after disable + configure', async () => {
+  const fetchImpl = async () => new Response(JSON.stringify({ plan: 'pro', email: 'pro@x.io' }), { status: 200 });
+  const a = new Agent({ home: tmp('agent'), kdf: KDF, fetchImpl, syncIntervalMs: 60_000 });
+  await a.start();
+  agents.push(a);
+  assert.ok(a.sync.timer);
+  a.sync.disable();
+  assert.equal(a.sync.timer, null);
+  assert.doesNotThrow(() => a.sync.auto(), 'auto() is safe without a timer');
+  await a.sync.configure({ url: 'http://localhost:1', token: 't' });
+  assert.ok(a.sync.timer, 'background sync is back');
+  assert.equal(a.sync.intervalMs, 60_000);
+});
+
+test('two agents racing for the same home: the second one bows out', async () => {
+  const a = await startAgent();
+  const b = new Agent({ home: a.p.home, kdf: KDF });
+  await assert.rejects(b.start(), { code: 'AGENT_EXISTS' });
+  assert.equal(readJson(a.p.agent).token, a.token, 'agent.json still names the first agent');
+  assert.ok(await ping(readJson(a.p.agent)));
+  assert.equal(b.server.listening, false);
+});
+
+test('connect() replaces an agent running an older version and rotates a big log', async () => {
+  const home = tmp('stale');
+  // A fake "old" agent: answers /health with another version and dies on SIGTERM.
+  const script = `
+    const http = require('node:http'); const fs = require('node:fs'); const path = require('node:path');
+    const s = http.createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, version: '0.0.1' })); });
+    s.listen(0, '127.0.0.1', () => {
+      fs.writeFileSync(path.join(process.argv[1], 'agent.json'), JSON.stringify({ pid: process.pid, port: s.address().port, token: 'old', version: '0.0.1' }));
+      process.stdout.write('ready\\n');
+    });
+    process.on('SIGTERM', () => process.exit(0));
+    setInterval(() => {}, 1000);`;
+  const old = spawn(process.execPath, ['-e', script, home], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise((r) => old.stdout.once('data', r));
+  const oldInfo = readJson(path.join(home, 'agent.json'));
+  assert.ok(await ping(oldInfo));
+  fs.writeFileSync(path.join(home, 'agent.log'), 'x'.repeat(1024 * 1024 + 1));
+  await assert.rejects(connect({ home, autostart: false }), { code: 'AGENT_STALE' });
+  assert.ok(await ping(oldInfo), 'autostart:false does not kill anything');
+  const client = await connect({ home, timeoutMs: 20000 });
+  try {
+    assert.ok(!(await ping(oldInfo)), 'old agent was stopped');
+    assert.notEqual(client.info.pid, oldInfo.pid);
+    assert.equal((await client.call('status')).version, readJson(path.resolve('package.json')).version);
+    assert.ok(fs.existsSync(path.join(home, 'agent.log.1')), 'big log rotated');
+    assert.ok(fs.statSync(path.join(home, 'agent.log')).size < 10_000);
+  } finally {
+    process.kill(client.info.pid, 'SIGTERM');
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && (await ping(client.info))) await new Promise((r) => setTimeout(r, 100));
   }
 });

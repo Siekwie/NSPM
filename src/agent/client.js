@@ -2,8 +2,12 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { paths as resolvePaths, readJson, ensureHome, BIN } from './paths.js';
-import { ping } from './server.js';
+import path from 'node:path';
+import { paths as resolvePaths, readJson, ensureHome, BIN, ROOT } from './paths.js';
+import { ping, health } from './server.js';
+
+const LOCAL_VERSION = readJson(path.join(ROOT, 'package.json'), {}).version || '0.0.0';
+const LOG_ROTATE_BYTES = 1024 * 1024;
 
 export class AgentError extends Error {
   constructor(message, code) {
@@ -62,7 +66,13 @@ export class AgentClient {
 export async function connect({ home, autostart = true, timeoutMs = 10000 } = {}) {
   const p = resolvePaths(home);
   let info = readJson(p.agent);
-  if (info?.port && (await ping(info))) return new AgentClient(info);
+  const h = info?.port ? await health(info) : null;
+  if (h) {
+    if (!h.version || h.version === LOCAL_VERSION) return new AgentClient(info);
+    // Stale agent from before an upgrade: it still runs the old code. Replace it.
+    if (!autostart) throw new AgentError(`The nspm agent is running an old version (${h.version}); run "nspm agent stop"`, 'AGENT_STALE');
+    await stopAgentProcess(info);
+  }
   if (!autostart) throw new AgentError('The nspm agent is not running', 'AGENT_DOWN');
   startAgentProcess(p, home);
   const deadline = Date.now() + timeoutMs;
@@ -74,8 +84,25 @@ export async function connect({ home, autostart = true, timeoutMs = 10000 } = {}
   throw new AgentError(`The nspm agent did not start (see ${p.log})`, 'AGENT_DOWN');
 }
 
+/** SIGTERM a running agent and wait (up to timeoutMs) until it stops answering. */
+export async function stopAgentProcess(info, timeoutMs = 5000) {
+  try {
+    process.kill(info.pid, 'SIGTERM');
+  } catch {}
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await ping(info))) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return false;
+}
+
 export function startAgentProcess(p, home) {
   ensureHome(p.home);
+  // Simple rotation: one previous log is kept, nothing grows forever.
+  try {
+    if (fs.statSync(p.log).size > LOG_ROTATE_BYTES) fs.renameSync(p.log, `${p.log}.1`);
+  } catch {}
   const log = fs.openSync(p.log, 'a', 0o600);
   const child = spawn(process.execPath, [BIN, 'agent'], {
     detached: true,

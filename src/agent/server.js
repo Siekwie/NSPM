@@ -64,6 +64,13 @@ export class Agent {
     });
     this.port = this.server.address().port;
     this.origin = `http://127.0.0.1:${this.port}`;
+    // Two clients may have raced to start an agent. If another live agent registered itself
+    // meanwhile, it wins and we bow out instead of lingering as an orphan.
+    const other = readJson(this.p.agent);
+    if (other?.port && other.port !== this.port && other.token !== this.token && (await ping(other))) {
+      await new Promise((r) => this.server.close(r));
+      throw Object.assign(new Error(`nspm agent already running (pid ${other.pid}, port ${other.port})`), { code: 'AGENT_EXISTS' });
+    }
     writeFileAtomic(this.p.agent, JSON.stringify({ pid: process.pid, port: this.port, token: this.token, version: VERSION }));
     this.lockTimer = setInterval(() => this.checkAutoLock(), 10000);
     this.lockTimer.unref?.();
@@ -265,7 +272,13 @@ export async function runAgent(opts = {}) {
     return null;
   }
   const agent = new Agent(opts);
-  await agent.start();
+  try {
+    await agent.start();
+  } catch (e) {
+    if (e.code !== 'AGENT_EXISTS') throw e;
+    if (!opts.quiet) console.error(e.message);
+    return null;
+  }
   if (!opts.quiet) console.error(`nspm agent listening on ${agent.origin} (pid ${process.pid})`);
   const shutdown = async () => {
     await agent.stop();
@@ -276,11 +289,16 @@ export async function runAgent(opts = {}) {
   return agent;
 }
 
-export async function ping(info) {
+/** The agent's /health JSON ({ ok, version }) or null when nothing answers. */
+export async function health(info) {
   try {
     const res = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(1500) });
-    return res.ok;
+    return res.ok ? await res.json() : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export async function ping(info) {
+  return !!(await health(info));
 }

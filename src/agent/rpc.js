@@ -1,6 +1,7 @@
 // Every operation the UI, the CLI and the browser extension can ask the agent for.
 
 import * as V from '../core/vault.js';
+import * as C from '../core/crypto.js';
 import { generate, entropyOf, estimateStrength } from '../core/generator.js';
 import { siteKey, parseUrl, normalizeLoginUrl, displayHost } from '../core/domain.js';
 import { importAny, exportCsv } from '../core/importers.js';
@@ -53,8 +54,14 @@ export function createMethods(agent) {
       return { ok: true };
     },
     'vault.unlock': async ({ password }) => {
-      if (store.unlocked) return { ok: true };
-      await store.unlock(need(password, 'password'));
+      need(password, 'password');
+      if (store.unlocked) {
+        // Another client already unlocked: still check the password so a wrong one is
+        // reported (and backed off) the same way instead of silently "succeeding".
+        await C.unwrapKey(store.header, password);
+        return { ok: true };
+      }
+      await store.unlock(password);
       sync.auto();
       return { ok: true };
     },
