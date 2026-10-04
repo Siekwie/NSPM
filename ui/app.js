@@ -456,8 +456,9 @@ async function confirmDiscard() {
 
 async function select(id, { quiet = false } = {}) {
   if (!quiet && !(await confirmDiscard())) return;
-  if (id && id === S.selected && S.draft && !S.isNew) {
+  if (id && id === S.selected && S.draft && !S.isNew && (quiet || !isDirty())) {
     // Already open and clean: just make sure it is visible (narrow screens), don't re-render.
+    // (A dirty draft on an explicit click falls through: the user just confirmed discarding it.)
     if (!quiet) $.main.classList.add('has-detail');
     return;
   }

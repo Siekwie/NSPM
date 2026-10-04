@@ -151,6 +151,9 @@ async function handleContent(msg, sender) {
       return { ok: true };
     case 'open-popup':
       return openPopup();
+    case 'clip-copied':
+      // A content script put a 2FA code on the clipboard (after a fill): clear it like the popup does.
+      return scheduleClipboardClear();
     case 'save-key':
       return saveApiKey(msg.secret, url, msg.title);
     default:
@@ -264,6 +267,9 @@ chrome.alarms.onAlarm.addListener((a) => {
 
 async function clearClipboard() {
   clipTimer = null;
+  // The fast path ran: drop the alarm so it does not wipe whatever the user copies next
+  // (it fires at >= 30 s even when the setting is shorter). From the alarm itself this is a no-op.
+  chrome.alarms.clear(CLIP_ALARM).catch(() => {});
   try {
     if (!(await chrome.offscreen.hasDocument())) {
       await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['CLIPBOARD'], justification: 'Clear copied passwords from the clipboard' });

@@ -178,8 +178,9 @@
     const pretty = code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
     const field = findOtpField();
     if (field) setValue(field, code);
-    // Needs a user gesture in most browsers; when it works, pasting is one less thing to type.
-    navigator.clipboard?.writeText(code).catch(() => {});
+    // Needs a user gesture in most browsers; when it works, pasting is one less thing to type,
+    // and the background worker clears the clipboard again like after a popup copy.
+    navigator.clipboard?.writeText(code).then(() => send({ type: 'clip-copied' })).catch(() => {});
     toast(field ? `2FA code ${pretty} filled` : `2FA code: ${pretty}`);
   }
 

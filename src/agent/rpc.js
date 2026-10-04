@@ -96,7 +96,13 @@ export function createMethods(agent) {
     'entries.get': ({ id }) => {
       const e = V.getEntry(data(), need(id, 'id'));
       if (!e) throw new RpcError('Entry not found', 'NOT_FOUND');
-      return { entry: e, strength: e.password ? estimateStrength(e.password) : undefined, totp: totpOf(e) };
+      // A TOTP setup that cannot be computed (e.g. merged in from another device) must not make
+      // the entry unopenable: the editor shows the parse error itself and lets the user fix it.
+      let totp;
+      try {
+        totp = totpOf(e);
+      } catch {}
+      return { entry: e, strength: e.password ? estimateStrength(e.password) : undefined, totp };
     },
     'entries.create': ({ entry }) => mutate((d) => ({ entry: V.addEntry(d, need(entry, 'entry')) })),
     'entries.update': ({ id, patch }) => mutate((d) => ({ entry: V.updateEntry(d, need(id, 'id'), patch || {}) })),

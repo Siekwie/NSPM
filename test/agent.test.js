@@ -285,6 +285,7 @@ test('corrupted vault.nspm falls back to the backup and repairs the main file', 
     assert.equal((await a.call('entries.list')).entries.length, 1, 'the backup is one save behind');
     assert.ok(errors.some((l) => /backup/.test(l)), 'logs that the backup was used');
     assert.equal(JSON.parse(fs.readFileSync(a.p.vault, 'utf8')).format, 'nspm-vault', 'main file written back');
+    assert.equal(JSON.parse(fs.readFileSync(a.p.backup, 'utf8')).format, 'nspm-vault', 'the good backup was not overwritten with the broken file');
     await a.call('vault.lock');
     errors.length = 0;
     await a.call('vault.unlock', { password: 'correct horse battery' });
@@ -353,4 +354,20 @@ test('connect() replaces an agent running an older version and rotates a big log
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline && (await ping(client.info))) await new Promise((r) => setTimeout(r, 100));
   }
+});
+
+test('entries.get still opens an entry whose stored TOTP cannot be computed', async () => {
+  const a = await startAgent();
+  await a.call('vault.init', { password: 'correct horse battery' });
+  const { entry } = await a.call('entries.create', { entry: { url: 'https://github.com', username: 'me', password: 'pw1', totp: 'JBSWY3DPEHPK3PXP' } });
+  assert.match((await a.call('entries.get', { id: entry.id })).totp.code, /^\d{6}$/);
+  // Something another device wrote that this version cannot parse (bypasses normalisation, like a sync merge).
+  a.store.data.entries[entry.id].totp = 'otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1';
+  const r = await a.call('entries.get', { id: entry.id });
+  assert.equal(r.entry.id, entry.id);
+  assert.equal(r.totp, undefined);
+  await assert.rejects(a.call('totp.code', { id: entry.id }), { code: 'BAD_TOTP' });
+  // Fixing it from the editor works.
+  await a.call('entries.update', { id: entry.id, patch: { totp: '' } });
+  assert.equal((await a.call('entries.get', { id: entry.id })).entry.totp, '');
 });

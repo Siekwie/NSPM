@@ -81,9 +81,12 @@ export class VaultStore extends EventEmitter {
     this.data = C.decryptVault(file, dek);
     this.header = C.headerOf(file);
     this.dek = dek;
-    // Housekeeping on unlock: drop trash older than 30 days. A recovered backup is written
-    // back as the main file right away (save() copies the broken file to .bak first).
-    if (V.purgeTrash(this.data) || fromBackup) await this.save();
+    // A recovered backup is written back as the main file right away, directly: going through
+    // save() would first copy the broken main file over the only good copy (.bak) and, if the
+    // write then failed (full disk is a common reason for the corruption), nothing would be left.
+    if (fromBackup) writeFileAtomic(this.p.vault, JSON.stringify(file));
+    // Housekeeping on unlock: drop trash older than 30 days.
+    if (V.purgeTrash(this.data)) await this.save();
     this.emit('unlock');
   }
 
