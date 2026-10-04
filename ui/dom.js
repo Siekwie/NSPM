@@ -12,6 +12,8 @@ export function h(tag, props = {}, ...children) {
     else if (k === 'dataset') Object.assign(el.dataset, v);
     else el.setAttribute(k, v === true ? '' : v);
   }
+  // Icon-only buttons carry their label in `title`; expose it to screen readers too.
+  if (props?.title && !props['aria-label'] && /^(BUTTON|A)$/.test(el.tagName)) el.setAttribute('aria-label', props.title);
   append(el, children);
   return el;
 }

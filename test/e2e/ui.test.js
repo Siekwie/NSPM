@@ -63,10 +63,53 @@ test('vault app: create vault, add login and API key, search, lock/unlock', { sk
   await page.locator('.toast:has-text("Password copied")').waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), generated);
 
-  // Settings render, including the remembered-per-site table and sync (Pro) section.
   await page.fill('.search input', '');
+  await page.waitForFunction(() => document.querySelectorAll('.row').length === 2);
+
+  // Editing then clicking another row asks before discarding; "Keep editing" keeps the edit.
+  await page.click('.row:has-text("Stripe")');
+  await page.locator('[data-k="secret"]').waitFor();
+  await page.click('.row:has-text("github.com")');
+  await page.locator('[data-k="username"]').waitFor();
+  await page.fill('[data-k="username"]', 'edited@example.com');
+  await page.locator('.savebar:not(.hidden)').waitFor();
+  await page.click('.row:has-text("Stripe")');
+  await page.locator('.dialog:has-text("Discard unsaved changes?")').waitFor();
+  await page.click('.dialog button:has-text("Keep editing")');
+  await page.locator('.dialog').waitFor({ state: 'detached' });
+  assert.equal(await page.inputValue('[data-k="username"]'), 'edited@example.com');
+  await page.click('.row:has-text("Stripe")');
+  await page.click('.dialog button:has-text("Discard")');
+  await page.locator('[data-k="secret"]').waitFor();
+
+  // Trash: the entry is read-only, no Save bar, Restore brings it back.
+  await page.click('.row:has-text("github.com")');
+  await page.click('.detail button:has-text("Move to trash")');
+  await page.locator('.toast:has-text("to trash")').waitFor();
+  await page.click('.nav-item:has-text("Trash")');
+  await page.click('.row:has-text("github.com")');
+  await page.locator('.detail button:has-text("Restore")').waitFor();
+  assert.equal(await page.locator('.savebar').count(), 0, 'trash view has no Save bar');
+  assert.ok(await page.locator('[data-k="username"]').getAttribute('readonly') !== null, 'trashed entry is read-only');
+  await page.click('.detail button:has-text("Restore")');
+  await page.locator('.toast:has-text("Restored")').waitFor();
+  await page.click('.nav-item:has-text("All items")');
+  await page.locator('.row:has-text("github.com")').waitFor();
+
+  // Settings render, including the remembered-per-site table and sync (Pro) section.
   await page.click('.nav-item:has-text("Settings")');
   await page.locator('h2:has-text("Sync")').waitFor();
+
+  // Change master password refuses mismatches and short passwords client-side.
+  await page.fill('input[placeholder="Current master password"]', 'ui master password');
+  await page.fill('input[placeholder="New master password"]', 'another long password');
+  await page.fill('input[placeholder="Repeat new password"]', 'another long passwerd');
+  await page.click('button:has-text("Change")');
+  await page.locator('.settings .error:has-text("do not match")').waitFor();
+  await page.fill('input[placeholder="New master password"]', 'short');
+  await page.fill('input[placeholder="Repeat new password"]', 'short');
+  await page.click('button:has-text("Change")');
+  await page.locator('.settings .error:has-text("at least 8 characters")').waitFor();
 
   // Lock from the toolbar; unlock again.
   await page.click('button:has-text("Lock")');

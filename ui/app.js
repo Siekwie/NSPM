@@ -66,9 +66,60 @@ async function copy(text, label = 'Copied') {
   }
   const secs = S.settings?.clipboardClearSeconds ?? 30;
   clearTimeout(clipTimer);
+  // Clearing fails when the tab is not focused any more; that is fine, nothing to tell the user.
   if (secs > 0) clipTimer = setTimeout(() => navigator.clipboard.writeText('').catch(() => {}), secs * 1000);
   toast(secs > 0 ? `${label} · clears in ${secs}s` : label);
 }
+
+// --- dialogs -------------------------------------------------------------------------------
+// In-app replacement for window.confirm / window.prompt. Resolves with the input value (or true)
+// on confirm and with null on cancel.
+let openDialog = null;
+function dialog({ title, message, input = null, placeholder = '', confirm = 'OK', cancel = 'Cancel', danger = false } = {}) {
+  openDialog?.close(null);
+  return new Promise((resolve) => {
+    const previous = document.activeElement;
+    const field = input ? h('input', { type: input, placeholder, autocomplete: input === 'password' ? 'current-password' : 'off', spellcheck: 'false', 'aria-label': placeholder || title || message }) : null;
+    const ok = h('button', { class: 'btn primary' + (danger ? ' danger' : ''), type: 'submit' }, confirm);
+    const no = h('button', { class: 'btn ghost', type: 'button', onclick: () => close(null) }, cancel);
+    const form = h('form', { onsubmit: (e) => (e.preventDefault(), close(field ? field.value : true)) },
+      title ? h('h2', { id: 'dialog-title' }, title) : null,
+      message ? h('p', { id: 'dialog-text' }, message) : null,
+      field,
+      h('div', { class: 'dialog-actions' }, no, ok));
+    const card = h('div', { class: 'dialog' + (danger ? ' danger' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': title ? 'dialog-title' : undefined, 'aria-describedby': message ? 'dialog-text' : undefined }, form);
+    const overlay = h('div', { class: 'overlay', onmousedown: (e) => e.target === overlay && close(null) }, card);
+    const onKey = (e) => {
+      if (e.key === 'Escape') (e.preventDefault(), close(null));
+      else if (e.key === 'Tab') {
+        // Keep focus inside the dialog.
+        const items = [...card.querySelectorAll('input, button')].filter((x) => !x.disabled);
+        const i = items.indexOf(document.activeElement);
+        const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i < 0 || i === items.length - 1 ? 0 : i + 1);
+        e.preventDefault();
+        items[next]?.focus();
+      }
+    };
+    const close = (value) => {
+      if (openDialog?.el !== overlay) return;
+      openDialog = null;
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      previous?.focus?.();
+      resolve(value);
+    };
+    openDialog = { el: overlay, close };
+    document.addEventListener('keydown', onKey, true);
+    document.body.append(overlay);
+    (field || (danger ? no : ok)).focus();
+  });
+}
+
+const confirmDialog = (message, opts = {}) => dialog({ message, confirm: 'OK', ...opts }).then((v) => v !== null);
+
+// Narrow screens stack the list and the detail; `has-detail` then decides which one is visible.
+const narrowMq = window.matchMedia('(max-width: 900px)');
+const isNarrow = () => narrowMq.matches;
 
 // --- gate screens (setup / unlock) ---------------------------------------------------------
 
@@ -277,7 +328,9 @@ async function refresh() {
   let res;
   try {
     res = await api('entries.list', params);
-  } catch {
+  } catch (e) {
+    // Session/lock errors already switched the screen; anything else deserves a word.
+    if (e.code !== 'UNAUTHORIZED' && e.code !== 'LOCKED') toast(e.message || 'Could not load the vault', { error: true });
     return;
   }
   if (seq !== refreshSeq) return; // a newer keystroke won
@@ -318,7 +371,7 @@ function renderList() {
     const badges = [];
     if (S.stats.reused.includes(e.id)) badges.push(h('span', { class: 'badge warn' }, 'reused'));
     else if (S.stats.weak.includes(e.id)) badges.push(h('span', { class: 'badge warn' }, 'weak'));
-    if (e.type === 'apikey' && e.expiresAt && e.expiresAt < Date.now() + 14 * 86400000) badges.push(h('span', { class: 'badge warn' }, e.expiresAt < Date.now() ? 'expired' : 'expires soon'));
+    badges.push(expiryBadge(e));
     const actions = [];
     if (v === 'trash') actions.push(h('button', { class: 'btn sm', onclick: (ev) => (ev.stopPropagation(), restore(e.id)) }, icon('undo'), 'Restore'));
     else {
@@ -326,15 +379,48 @@ function renderList() {
       if (e.type !== 'note') actions.push(h('button', { class: 'icon-btn', title: `Copy ${e.type === 'apikey' ? 'secret' : 'password'} (Enter)`, onclick: (ev) => (ev.stopPropagation(), copySecret(e)) }, icon('copy')));
       if (e.type === 'login' && e.urls?.[0]) actions.push(h('a', { class: 'icon-btn', title: 'Open site', href: e.urls[0], target: '_blank', rel: 'noopener noreferrer', onclick: (ev) => ev.stopPropagation() }, icon('external')));
     }
-    return h(
+    const row = h(
       'div',
-      { class: 'row' + (e.id === S.selected ? ' sel' : ''), dataset: { id: e.id }, onclick: () => select(e.id), ondblclick: () => e.type !== 'note' && copySecret(e) },
+      {
+        class: 'row' + (e.id === S.selected ? ' sel' : ''),
+        dataset: { id: e.id },
+        role: 'option',
+        tabindex: '0',
+        'aria-selected': e.id === S.selected ? 'true' : 'false',
+        onclick: () => select(e.id),
+        ondblclick: () => e.type !== 'note' && copySecret(e),
+        onkeydown: (ev) => {
+          if (ev.target !== row) return; // the row's own buttons handle their keys
+          if (ev.key === 'Enter' || ev.key === ' ') (ev.preventDefault(), select(e.id));
+          else if (ev.key === 'ArrowDown') (ev.preventDefault(), row.nextElementSibling?.focus());
+          else if (ev.key === 'ArrowUp') (ev.preventDefault(), (row.previousElementSibling?.classList.contains('row') ? row.previousElementSibling : $.search).focus());
+        },
+      },
       avatar(e),
-      h('div', { class: 'meta' }, h('div', { class: 'title' }, e.title, ' ', badges), h('div', { class: 'sub' }, sub || ' ')),
+      h('div', { class: 'meta' }, h('div', { class: 'title' }, e.title, ' ', badges), h('div', { class: 'sub' }, sub || '\u00a0')),
       h('div', { class: 'actions' }, actions),
     );
+    return row;
   });
+  $.list.setAttribute('role', 'listbox');
+  $.list.setAttribute('aria-label', 'Vault items');
   clear($.list, head, rows);
+}
+
+/** "expired" / "expires soon" badge for API keys, shared by the list and the editor. */
+function expiryBadge(e) {
+  if (e.type !== 'apikey' || !e.expiresAt) return null;
+  if (e.expiresAt < Date.now()) return h('span', { class: 'badge warn' }, 'expired');
+  if (e.expiresAt < Date.now() + 14 * 86400000) return h('span', { class: 'badge warn' }, 'expires soon');
+  return null;
+}
+
+function markSelectedRow(id) {
+  for (const r of $.list.querySelectorAll('.row')) {
+    const on = !!id && r.dataset.id === id;
+    r.classList.toggle('sel', on);
+    r.setAttribute('aria-selected', on ? 'true' : 'false');
+  }
 }
 
 async function copySecret(e) {
@@ -347,33 +433,63 @@ async function copySecret(e) {
 
 // --- detail / editor --------------------------------------------------------------------------
 
+async function confirmDiscard() {
+  if (!isDirty()) return true;
+  return confirmDialog('Discard unsaved changes?', { title: 'Unsaved changes', confirm: 'Discard', cancel: 'Keep editing', danger: true });
+}
+
 async function select(id, { quiet = false } = {}) {
-  if (isDirty() && !quiet && !confirm('Discard unsaved changes?')) return;
+  if (!quiet && !(await confirmDiscard())) return;
+  if (id && id === S.selected && S.draft && !S.isNew) {
+    // Already open and clean: just make sure it is visible (narrow screens), don't re-render.
+    if (!quiet) $.main.classList.add('has-detail');
+    return;
+  }
   S.selected = id;
   S.isNew = false;
   S.reveal = {};
-  for (const r of $.list.querySelectorAll('.row')) r.classList.toggle('sel', r.dataset.id === id);
+  markSelectedRow(id);
   if (!id) {
     S.draft = S.original = null;
     $.main.classList.remove('has-detail');
     return renderEmptyDetail();
   }
-  await loadDetail(id);
+  // A quiet selection (top hit, arrow keys) must not cover the list on a phone.
+  await loadDetail(id, { open: !quiet });
 }
 
-async function loadDetail(id) {
+async function loadDetail(id, { open = false } = {}) {
   try {
-    const { entry, strength } = await api('entries.get', { id });
+    const { entry } = await api('entries.get', { id });
     if (S.selected !== id) return;
     S.original = structuredClone(entry);
     S.draft = structuredClone(entry);
-    S.strength = strength;
-    $.main.classList.add('has-detail');
+    if (open || !isNarrow()) $.main.classList.add('has-detail');
     renderDetail();
-  } catch {}
+  } catch (e) {
+    if (e.code !== 'UNAUTHORIZED' && e.code !== 'LOCKED') toast(e.message, { error: true });
+  }
+}
+
+/** Narrow screens: go from the detail back to the list. */
+async function goBack() {
+  if (!(await confirmDiscard())) return;
+  if (S.isNew) {
+    S.isNew = false;
+    S.draft = S.original = null;
+    S.selected = null;
+    markSelectedRow(null);
+    renderEmptyDetail();
+  } else if (S.original) {
+    S.draft = structuredClone(S.original);
+    renderDetail();
+  }
+  $.main.classList.remove('has-detail');
+  ($.list.querySelector('.row.sel') || $.search)?.focus();
 }
 
 function renderEmptyDetail() {
+  $.saveBar = null;
   clear(
     $.detail,
     h(
@@ -387,8 +503,8 @@ function renderEmptyDetail() {
   );
 }
 
-function newEntry(type, preset = {}) {
-  if (isDirty() && !confirm('Discard unsaved changes?')) return;
+async function newEntry(type, preset = {}, { quiet = false } = {}) {
+  if (!quiet && !(await confirmDiscard())) return;
   if (S.view === 'settings') {
     S.view = 'all';
     restoreMain();
@@ -396,7 +512,7 @@ function newEntry(type, preset = {}) {
   S.isNew = true;
   S.selected = null;
   S.reveal = { password: true, secret: true };
-  for (const r of $.list.querySelectorAll('.row')) r.classList.remove('sel');
+  markSelectedRow(null);
   const base = { type, title: '', urls: [], tags: [], fields: [], notes: '', favorite: false, history: [] };
   if (type === 'login') Object.assign(base, { username: '', password: generate(S.gen) });
   if (type === 'apikey') Object.assign(base, { secret: '', envName: '', service: '', expiresAt: 0 });
@@ -409,18 +525,22 @@ function newEntry(type, preset = {}) {
 
 function isDirty() {
   if (!S.draft) return false;
+  if (S.draft.deleted) return false; // trashed entries are read-only
   if (S.isNew) return !!(S.draft.title || S.draft.username || S.draft.secret || S.draft.notes || S.draft.urls?.length);
   return JSON.stringify(S.draft) !== JSON.stringify(S.original);
 }
 
 function updateSavebar() {
+  if (!$.saveBar || !$.saveBar.isConnected) return;
   const dirty = isDirty() || S.isNew;
-  $.saveBar?.classList.toggle('hidden', !dirty);
+  $.saveBar.classList.toggle('hidden', !dirty);
 }
 
 function bind(key, el, transform = (v) => v) {
   el.dataset.k = key;
+  if (S.draft?.deleted) el.readOnly = true;
   el.addEventListener('input', () => {
+    if (S.draft?.deleted) return;
     S.draft[key] = transform(el.value);
     updateSavebar();
   });
@@ -450,12 +570,16 @@ function renderDetail() {
   const d = S.draft;
   if (!d) return renderEmptyDetail();
   const trash = !!d.deleted;
+  // Trashed entries are shown read-only: the only way out of the trash is Restore.
+  const edit = (btn) => (trash ? null : btn);
   const title = bind('title', h('input', { type: 'text', class: 'title-input', value: d.title, placeholder: d.type === 'apikey' ? 'Name, e.g. Stripe live' : d.type === 'note' ? 'Title' : 'Name (defaults to the site)' }));
   const fav = h('button', { class: 'icon-btn', title: 'Favorite', onclick: () => ((d.favorite = !d.favorite), clear(fav, icon('star', d.favorite ? 'filled' : '')), updateSavebar()) }, icon('star', d.favorite ? 'filled' : ''));
-  const head = h('div', { class: 'detail-head' }, avatar({ ...d, host: (d.urls?.[0] || '').replace(/^https?:\/\//, '') }, true), title, fav);
+  const back = h('button', { class: 'btn ghost back', title: 'Back to the list', onclick: goBack }, icon('undo'), 'Back');
+  const head = h('div', { class: 'detail-head' }, avatar({ ...d, host: (d.urls?.[0] || '').replace(/^https?:\/\//, '') }, true), title, edit(fav));
+  const notice = trash ? h('div', { class: 'notice' }, icon('trash'), `In the trash since ${timeAgo(d.deleted)} — restore it to edit.`) : null;
 
   const typeTabs = S.isNew
-    ? h('div', { class: 'type-tabs seg' }, ['login', 'apikey', 'note'].map((t) => h('button', { class: d.type === t ? 'on' : '', onclick: () => newEntry(t, { title: d.title }) }, { login: 'Login', apikey: 'API key', note: 'Note' }[t])))
+    ? h('div', { class: 'type-tabs seg' }, ['login', 'apikey', 'note'].map((t) => h('button', { class: d.type === t ? 'on' : '', onclick: () => newEntry(t, { title: d.title }, { quiet: true }) }, { login: 'Login', apikey: 'API key', note: 'Note' }[t])))
     : null;
 
   const body = [];
@@ -476,7 +600,7 @@ function renderDetail() {
     };
     pw[0].addEventListener('input', showStrength);
     showStrength();
-    body.push(field('Password', [...pw, regenBtn], strength));
+    body.push(field('Password', [...pw, edit(regenBtn)], strength));
   } else if (d.type === 'apikey') {
     const detected = h('div', { class: 'hint' });
     const sec = secretInput('secret', 'Paste the key or token');
@@ -500,9 +624,10 @@ function renderDetail() {
       body.push(field('Use it in code', h('div', { class: 'refbox' }, h('span', {}, ref), h('button', { class: 'icon-btn', title: 'Copy reference', onclick: () => copy(ref, 'Reference copied') }, icon('copy'))),
         h('div', { class: 'hint' }, 'Put ', h('code', { class: 'inline' }, `${d.envName || 'NAME'}=${ref}`), ' in .env.nspm and run ', h('code', { class: 'inline' }, 'nspm run -- <cmd>'))));
     }
-    const exp = h('input', { type: 'date', value: d.expiresAt ? new Date(d.expiresAt).toISOString().slice(0, 10) : '' });
-    exp.addEventListener('input', () => ((S.draft.expiresAt = exp.value ? Date.parse(exp.value) : 0), updateSavebar()));
-    body.push(field('Expires (optional)', exp));
+    const exp = h('input', { type: 'date', value: d.expiresAt ? new Date(d.expiresAt).toISOString().slice(0, 10) : '', readonly: trash || undefined });
+    exp.addEventListener('input', () => (trash ? null : ((S.draft.expiresAt = exp.value ? Date.parse(exp.value) : 0), updateSavebar())));
+    const expBadge = expiryBadge(d);
+    body.push(field('Expires (optional)', exp, expBadge ? h('div', { class: 'hint' }, expBadge) : null));
     body.push(field('Related URL', bind('urls', h('input', { type: 'url', value: (d.urls || []).join(', '), placeholder: 'https://dashboard.stripe.com/apikeys' }), (v) => v.split(/[,\s]+/).filter(Boolean))));
   }
 
@@ -515,13 +640,13 @@ function renderDetail() {
     clear(
       fieldsBox,
       (S.draft.fields || []).map((f, i) => {
-        const name = h('input', { type: 'text', value: f.name, placeholder: 'Label' });
-        const value = h('input', { type: f.hidden && !S.reveal['f' + i] ? 'password' : 'text', value: f.value, placeholder: 'Value' });
-        name.addEventListener('input', () => ((S.draft.fields[i].name = name.value), updateSavebar()));
-        value.addEventListener('input', () => ((S.draft.fields[i].value = value.value), updateSavebar()));
-        return h('div', { class: 'custom-field' }, name, value, h('button', { class: 'icon-btn', title: 'Copy', onclick: () => copy(value.value, `${f.name || 'Field'} copied`) }, icon('copy')), h('button', { class: 'icon-btn', title: 'Remove', onclick: () => (S.draft.fields.splice(i, 1), renderFields(), updateSavebar()) }, icon('x')));
+        const name = h('input', { type: 'text', value: f.name, placeholder: 'Label', readonly: trash || undefined });
+        const value = h('input', { type: f.hidden && !S.reveal['f' + i] ? 'password' : 'text', value: f.value, placeholder: 'Value', readonly: trash || undefined });
+        name.addEventListener('input', () => (trash ? null : ((S.draft.fields[i].name = name.value), updateSavebar())));
+        value.addEventListener('input', () => (trash ? null : ((S.draft.fields[i].value = value.value), updateSavebar())));
+        return h('div', { class: 'custom-field' }, name, value, h('button', { class: 'icon-btn', title: 'Copy', onclick: () => copy(value.value, `${f.name || 'Field'} copied`) }, icon('copy')), edit(h('button', { class: 'icon-btn', title: 'Remove', onclick: () => (S.draft.fields.splice(i, 1), renderFields(), updateSavebar()) }, icon('x'))));
       }),
-      h('div', { class: 'row-actions' },
+      trash ? null : h('div', { class: 'row-actions' },
         h('button', { class: 'btn sm ghost', onclick: () => ((S.draft.fields = [...(S.draft.fields || []), { name: '', value: '', hidden: false }]), renderFields(), updateSavebar()) }, icon('plus'), 'Add field'),
         h('button', { class: 'btn sm ghost', onclick: () => ((S.draft.fields = [...(S.draft.fields || []), { name: '', value: '', hidden: true }]), renderFields(), updateSavebar()) }, icon('lock'), 'Add hidden field'),
       ),
@@ -531,30 +656,51 @@ function renderDetail() {
 
   // Password history: every change is kept, so nothing is ever lost.
   if (d.history?.length) {
+    const secretKey = d.type === 'apikey' ? 'secret' : 'password';
+    // Puts an old value back into the field as a draft; nothing changes until Save.
+    const useOld = (value) => {
+      const input = $.detail.querySelector(`[data-k="${secretKey}"]`);
+      if (!input) return;
+      input.value = value;
+      S.reveal[secretKey] = true;
+      input.type = 'text';
+      input.dispatchEvent(new Event('input'));
+      input.focus();
+      toast('Previous value restored — press Save to keep it');
+    };
     body.push(
       h('details', { class: 'history' }, h('summary', {}, `Previous ${d.type === 'apikey' ? 'secrets' : 'passwords'} (${d.history.length})`),
-        h('ul', {}, d.history.map((x) => h('li', {}, h('span', { class: 'mono' }, '•'.repeat(Math.min(16, x.value.length))), h('span', { class: 'muted' }, timeAgo(x.changedAt)), h('button', { class: 'icon-btn', title: 'Copy', onclick: () => copy(x.value, 'Old password copied') }, icon('copy')))))),
+        h('ul', {}, d.history.map((x) => h('li', {},
+          h('span', { class: 'mono' }, '•'.repeat(Math.min(16, x.value.length))),
+          h('span', { class: 'muted' }, timeAgo(x.changedAt)),
+          edit(d.type !== 'note' ? h('button', { class: 'btn sm ghost', title: 'Put this value back into the field (not saved until you press Save)', onclick: () => useOld(x.value) }, icon('undo'), 'Use this') : null),
+          h('button', { class: 'icon-btn', title: 'Copy', onclick: () => copy(x.value, 'Old password copied') }, icon('copy')))))),
     );
   }
   if (!S.isNew) body.push(h('div', { class: 'timestamps' }, `Created ${timeAgo(d.createdAt)} · changed ${timeAgo(d.updatedAt)} · last used ${timeAgo(d.usedAt)}`));
 
-  $.saveBar = h(
-    'div',
-    { class: 'savebar' + (S.isNew || isDirty() ? '' : ' hidden') },
-    h('button', { class: 'btn primary', onclick: save }, S.isNew ? 'Save' : 'Save changes', ' ', h('kbd', {}, 'Ctrl+S')),
-    h('button', { class: 'btn ghost', onclick: discard }, S.isNew ? 'Cancel' : 'Discard'),
-  );
+  $.saveBar = trash
+    ? null
+    : h(
+        'div',
+        { class: 'savebar' + (S.isNew || isDirty() ? '' : ' hidden') },
+        h('button', { class: 'btn primary', onclick: save }, S.isNew ? 'Save' : 'Save changes', ' ', h('kbd', {}, 'Ctrl+S')),
+        h('button', { class: 'btn ghost', onclick: discard }, S.isNew ? 'Cancel' : 'Discard'),
+      );
   const footer = !S.isNew
-    ? h('div', { class: 'row-actions', style: { 'margin-top': '18px' } },
-        trash ? h('button', { class: 'btn', onclick: () => restore(d.id) }, icon('undo'), 'Restore') : h('button', { class: 'btn danger', onclick: () => remove(d.id) }, icon('trash'), 'Move to trash'),
+    ? h('div', { class: 'row-actions detail-footer' },
+        trash
+          ? [h('button', { class: 'btn primary', onclick: () => restore(d.id) }, icon('undo'), 'Restore'), h('span', { class: 'muted' }, 'Deleted for good 30 days after it was moved to the trash, or with “Empty trash”.')]
+          : h('button', { class: 'btn danger', onclick: () => remove(d.id) }, icon('trash'), 'Move to trash'),
         d.type === 'login' && d.urls?.[0] ? h('a', { class: 'btn', href: d.urls[0], target: '_blank', rel: 'noopener noreferrer' }, icon('external'), 'Open site') : null)
     : null;
-  clear($.detail, typeTabs, head, body, footer, $.saveBar);
+  $.detail.classList.toggle('readonly', trash);
+  clear($.detail, back, typeTabs, notice, head, body, footer, $.saveBar);
 }
 
 async function save() {
   const d = S.draft;
-  if (!d) return;
+  if (!d || d.deleted) return;
   try {
     if (d.type === 'apikey' && !d.secret) throw new Error('The secret is empty');
     if (S.isNew) {
@@ -597,7 +743,7 @@ async function restore(id) {
 }
 
 async function emptyTrash() {
-  if (!confirm('Permanently delete everything in the trash?')) return;
+  if (!(await confirmDialog('Permanently delete everything in the trash? This cannot be undone.', { title: 'Empty trash', confirm: 'Delete permanently', danger: true }))) return;
   const { purged } = await api('entries.emptyTrash');
   toast(`Deleted ${purged} items for good`);
   await refresh();
@@ -664,19 +810,40 @@ async function renderSettings() {
   for (const el of [autoLock, clip, matchSel]) el.addEventListener('change', saveSec);
   const cur = h('input', { type: 'password', placeholder: 'Current master password', autocomplete: 'current-password' });
   const nxt = h('input', { type: 'password', placeholder: 'New master password', autocomplete: 'new-password' });
+  const rep = h('input', { type: 'password', placeholder: 'Repeat new password', autocomplete: 'new-password' });
+  const pwMeter = h('div', { class: 'hint muted' });
+  const pwErr = h('div', { class: 'error', role: 'alert' });
+  const showPwStrength = () => {
+    const st = estimateStrength(nxt.value);
+    clear(pwMeter, h('span', { class: `meter s${st.score}` }, h('i'), h('i'), h('i'), h('i'), h('i')), ' ', nxt.value ? st.label : 'At least 8 characters; a few random words make a strong, memorable password');
+  };
+  nxt.addEventListener('input', () => (showPwStrength(), (pwErr.textContent = '')));
+  rep.addEventListener('input', () => (pwErr.textContent = ''));
+  showPwStrength();
+  const changeBtn = h('button', { class: 'btn', onclick: async () => {
+    pwErr.textContent = '';
+    if (!cur.value) return ((pwErr.textContent = 'Enter your current master password'), cur.focus());
+    if (nxt.value.length < 8) return ((pwErr.textContent = 'The new password must be at least 8 characters'), nxt.focus());
+    if (nxt.value !== rep.value) return ((pwErr.textContent = 'The new passwords do not match'), rep.focus(), rep.select());
+    changeBtn.disabled = true;
+    try {
+      await api('vault.changePassword', { current: cur.value, next: nxt.value });
+      cur.value = nxt.value = rep.value = '';
+      showPwStrength();
+      toast('Master password changed');
+    } catch (e) {
+      pwErr.textContent = e.message;
+      toast(e.message, { error: true });
+    } finally {
+      changeBtn.disabled = false;
+    }
+  } }, 'Change');
   const security = h('section', {},
     h('h2', {}, 'Security'),
     h('div', { class: 'grid2' }, field('Auto-lock after (minutes, 0 = never)', autoLock), field('Clear clipboard after (seconds)', clip), field('Match logins on', matchSel)),
     h('h3', {}, 'Change master password'),
-    h('div', { class: 'row-actions' }, cur, nxt, h('button', { class: 'btn', onclick: async () => {
-      try {
-        await api('vault.changePassword', { current: cur.value, next: nxt.value });
-        cur.value = nxt.value = '';
-        toast('Master password changed');
-      } catch (e) {
-        toast(e.message, { error: true });
-      }
-    } }, 'Change')),
+    h('div', { class: 'grid2' }, field('Current master password', cur), field('New master password', nxt, pwMeter), field('Repeat new password', rep)),
+    h('div', { class: 'row-actions' }, changeBtn, pwErr),
     h('p', { class: 'muted' }, `Vault file: ${status.vaultPath}`),
   );
 
@@ -751,7 +918,13 @@ async function renderSettings() {
 
 async function syncNow(askPassword = false) {
   try {
-    await api('sync.now', askPassword ? { password: prompt('Master password of the synced vault (needed once to link this device):') || '' } : {});
+    let params = {};
+    if (askPassword) {
+      const password = await dialog({ title: 'Link this device', message: 'Enter the master password of the synced vault. It is needed once to link this device and never leaves your computer.', input: 'password', placeholder: 'Master password of the synced vault', confirm: 'Link & sync' });
+      if (password === null) return;
+      params = { password };
+    }
+    await api('sync.now', params);
     toast('Synced');
   } catch (e) {
     if (e.code === 'NEEDS_PASSWORD' && !askPassword) return syncNow(true);
@@ -786,7 +959,7 @@ function onSearchKey(e) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if (!$.search || !document.body.contains($.search)) return;
+  if (!$.search || !document.body.contains($.search) || openDialog) return;
   const mod = e.ctrlKey || e.metaKey;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
   if (e.key === '/' && !typing) (e.preventDefault(), $.search.focus(), $.search.select());
