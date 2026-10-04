@@ -16,6 +16,9 @@ import { randomToken, safeEqual } from '../core/crypto.js';
 import { getSettings } from '../core/vault.js';
 
 const UI_DIR = path.join(ROOT, 'ui');
+const CORE_DIR = path.join(ROOT, 'src', 'core');
+// Browser-safe core modules the UI imports directly (generator, secret detection, ...).
+const CORE_PUBLIC = new Set(['generator.js', 'wordlist.js', 'secrets.js', 'domain.js', 'envfile.js', 'search.js']);
 const VERSION = readJson(path.join(ROOT, 'package.json'), {}).version || '0.0.0';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
 // Calls that should not count as "user activity" for auto-lock (background polling).
@@ -201,8 +204,16 @@ export class Agent {
       if (!this.sessionOf(req)) return this.page(res, 401, 'Open the vault with <code>nspm ui</code> or from the browser extension.');
       pathname = '/index.html';
     }
-    const file = path.join(UI_DIR, path.normalize(pathname).replace(/^(\.\.[/\\])+/, ''));
-    if (!file.startsWith(UI_DIR + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return this.send(res, 404, { error: 'Not found' });
+    let file;
+    if (pathname.startsWith('/core/')) {
+      const name = pathname.slice(6);
+      if (!CORE_PUBLIC.has(name)) return this.send(res, 404, { error: 'Not found' });
+      file = path.join(CORE_DIR, name);
+    } else {
+      file = path.join(UI_DIR, path.normalize(pathname).replace(/^(\.\.[/\\])+/, ''));
+      if (!file.startsWith(UI_DIR + path.sep)) return this.send(res, 404, { error: 'Not found' });
+    }
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return this.send(res, 404, { error: 'Not found' });
     res.writeHead(200, {
       'content-type': TYPES[path.extname(file)] || 'application/octet-stream',
       'cache-control': 'no-store',
