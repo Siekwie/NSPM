@@ -46,7 +46,7 @@ Shortcuts: <kbd>Ctrl/⌘+Shift+K</kbd> opens the popup, <kbd>Ctrl/⌘+Shift+L</k
 - The search box has focus as soon as the app opens. <kbd>↑</kbd>/<kbd>↓</kbd> move through results, <kbd>Enter</kbd> copies the password, <kbd>Shift+Enter</kbd> copies the username.
 - <kbd>Ctrl+N</kbd> creates a new entry with a strong password already filled in. <kbd>Ctrl+S</kbd> saves, <kbd>Ctrl+G</kbd> copies a fresh password, <kbd>Ctrl+L</kbd> locks.
 - Edit any field in place. *Save* appears once something has changed.
-- Every password change is kept in the entry's history, and deleted items go to a trash for 30 days, so nothing is lost by accident.
+- Every password change is kept in the entry's history, and deleted items go to a trash for 30 days, so nothing is lost by accident. The same from the terminal: `nspm history <query>`, `nspm trash`, `nspm restore <query>`.
 - The clipboard clears itself after 30 seconds (configurable).
 
 ## For developers
@@ -66,6 +66,8 @@ nspm get "Stripe" -c              # copy a secret; the clipboard clears itself
 nspm get github username          # any field, ready for $(...)
 nspm gen -l 32 --no-symbols       # generator, no vault needed
 nspm ref "Prod DB" password       # print a reference for a config file
+nspm edit github -u octo --tag work --password   # change fields; --password prompts (hidden)
+nspm fav github                   # toggle favorite
 ```
 
 A reference has the form `nspm://<title | id | ENV_NAME>/<field>`. It can also sit inside a larger value: `DATABASE_URL=postgres://app:${nspm://Prod DB/password}@db:5432/app`.
@@ -91,7 +93,7 @@ The server refuses sync (HTTP 402) for accounts without an active Pro plan. The 
 ## Security model
 
 - **Encryption.** scrypt (N=2¹⁷, r=8, p=1) turns your master password into a key-encryption key. That key wraps a random 256-bit vault key, and the vault key encrypts the vault with AES-256-GCM (fresh IV on every save, vault ID as associated data). Changing the master password only re-wraps the vault key.
-- **Agent.** A small background process (`nspm agent`, started automatically) holds the unlocked vault in memory and locks it after 15 idle minutes. It listens on `127.0.0.1` only. CLI and browser access needs a random token stored in an owner-only file. The vault app uses a one-time link that becomes an `HttpOnly; SameSite=Strict` cookie. Requests with a foreign `Host` header (DNS rebinding) or foreign `Origin` are refused, and repeated wrong passwords are slowed down.
+- **Agent.** A small background process (`nspm agent`, started automatically; `nspm agent status|stop|restart` manages it) holds the unlocked vault in memory and locks it after 15 idle minutes. It listens on `127.0.0.1` only. CLI and browser access needs a random token stored in an owner-only file. The vault app uses a one-time link that becomes an `HttpOnly; SameSite=Strict` cookie. Requests with a foreign `Host` header (DNS rebinding) or foreign `Origin` are refused, and repeated wrong passwords are slowed down.
 - **Browser.** The extension reaches the agent only through native messaging, and the host manifest allows only NSPM's extension ID. Credentials are handed to a page only when the agent confirms the login belongs to that frame's site. Logins are matched by registrable domain, never from `https` to `http`, never across sites. In-page prompts render in a closed shadow DOM.
 - **Files.** The vault (`vault.nspm`) and a one-step backup live in `~/.local/share/nspm` (Linux), `~/Library/Application Support/nspm` (macOS) or `%APPDATA%\nspm` (Windows). Set `NSPM_HOME` to move them.
 
@@ -117,4 +119,11 @@ npm test                 # unit + integration tests (core, agent, sync, CLI, nat
 npm run test:e2e         # real Chromium: extension + native host + agent, and the vault app
 ```
 
-The end-to-end tests need Playwright (`npm i -D playwright`). Set `NSPM_E2E_SHOTS=/some/dir` to save a screenshot of every prompt.
+Playwright is a dev dependency, so after `npm install` the end-to-end tests only need a browser: `npx playwright install chromium`. Set `NSPM_E2E_SHOTS=/some/dir` to save a screenshot of every prompt.
+
+## Troubleshooting
+
+- **The extension says the app is not connected.** Run `nspm browser install` and restart the browser; the native host is registered per browser profile and the browser only reads it at startup.
+- **Things feel stale after an upgrade** (old version in `nspm agent status`, missing commands in the app). The agent keeps running across upgrades: `nspm agent restart`.
+- **The vault won't unlock after a crash or power loss.** Every save keeps the previous file as `vault.nspm.bak`; if `vault.nspm` is damaged the agent falls back to the backup automatically and says so in `agent.log`.
+- **Something else.** `nspm agent status` prints the agent's log path; `NSPM_HOME` tells you where the files live.

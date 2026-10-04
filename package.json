@@ -2,8 +2,32 @@
   "name": "nspm",
   "version": "0.1.0",
   "description": "A not-sucking password manager: local-first vault, fast UI, Chromium/Brave autofill and developer secrets.",
-  "type": "module",
+  "keywords": [
+    "password-manager",
+    "passwords",
+    "vault",
+    "secrets",
+    "api-keys",
+    "dotenv",
+    "env",
+    "autofill",
+    "browser-extension",
+    "chrome",
+    "brave",
+    "cli",
+    "local-first",
+    "encryption"
+  ],
+  "homepage": "https://github.com/Siekwie/NSPM#readme",
+  "bugs": {
+    "url": "https://github.com/Siekwie/NSPM/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Siekwie/NSPM.git"
+  },
   "license": "MIT",
+  "type": "module",
   "bin": {
     "nspm": "bin/nspm.js"
   },
@@ -17,14 +41,11 @@
     "extension"
   ],
   "scripts": {
-    "test": "node --test test/*.test.js",
-    "test:e2e": "node --test --test-concurrency=1 test/e2e/*.test.js",
+    "test": "node scripts/test.js",
+    "test:e2e": "node scripts/test.js e2e",
     "build:ext": "node scripts/build-extension.js",
-    "check": "node scripts/build-extension.js --check && npm test"
-  },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/Siekwie/NSPM.git"
+    "check": "node scripts/build-extension.js --check && npm test",
+    "prepack": "node scripts/build-extension.js --check"
   },
   "devDependencies": {
     "playwright": "^1.56.1"

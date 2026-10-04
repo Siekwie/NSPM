@@ -3,10 +3,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { c, die, info, readStdin, promptHidden, prompt, copyToClipboard, openUrl, parseArgs } from './io.js';
+import { c, die, fail, info, readStdin, promptHidden, prompt, copyToClipboard, openUrl, parseArgs, flushStdio } from './io.js';
 import { connect } from '../agent/client.js';
-import { runAgent } from '../agent/server.js';
+import { runAgent, ping } from '../agent/server.js';
 import { paths, readJson, ROOT } from '../agent/paths.js';
+import { startAgentProcess } from '../agent/client.js';
 import { generate, entropyOf, estimateStrength } from '../core/generator.js';
 import { parseDotenv, findReferences, substitute, serialize, hasReference, makeReference } from '../core/envfile.js';
 
@@ -22,7 +23,12 @@ ${c.bold('Everyday')}
   nspm get <query> [field] [-c]   print (or copy) a password / secret / any field
   nspm add login <url> [-u user] [--generate]
   nspm add key <NAME> [--project p] [--service s]    secret is read from stdin or a prompt
+  nspm edit <query> [--title t] [-u user] [--url u] [--tag t] [--notes n] [--password]
+  nspm fav <query>                toggle favorite
+  nspm history <query> [--show]   previous passwords / secrets (masked unless --show)
   nspm rm <query>
+  nspm trash [--empty]            list trashed entries, or delete them for good
+  nspm restore <query>            bring an entry back from the trash
   nspm import <file>              Chrome/Brave/Edge CSV, Bitwarden, 1Password, LastPass, nspm JSON
   nspm export [--csv] [-o file]
 
@@ -39,7 +45,7 @@ ${c.bold('Vault & agent')}
   nspm browser install [--browser brave,chrome,...] [--extension-id id]
   nspm browser path               folder to "Load unpacked" in chrome://extensions
   nspm sync setup <url> <token> | now | status | off       (NSPM Pro)
-  nspm agent [stop]               run the background agent in the foreground / stop it
+  nspm agent [status|stop|restart]  run the agent in the foreground, or inspect/stop/restart it
   nspm sync-server [--port 8787] [--data dir]              host the sync service
   nspm sync-server add-account <email> [--months 12] [--data dir]
 
@@ -287,7 +293,78 @@ const commands = {
       if (/^n/i.test(ok)) return;
     }
     await call('entries.delete', { id: e.id });
-    info(c.green('✓ ') + `Moved to trash (restore it in the app for 30 days)`);
+    info(c.green('✓ ') + `Moved to trash (nspm restore "${e.title}" brings it back within 30 days)`);
+  },
+
+  async trash(args) {
+    if (args.empty) {
+      const { entries } = await call('entries.list', { trash: true });
+      if (!entries.length) return info(c.dim('Trash is empty'));
+      if (process.stdin.isTTY && !args.y) {
+        const ok = await prompt(`Permanently delete ${entries.length} trashed ${entries.length === 1 ? 'entry' : 'entries'}? [y/N]`);
+        if (!/^y/i.test(ok)) return;
+      }
+      const { purged } = await call('entries.emptyTrash');
+      return info(c.green('✓ ') + `Deleted ${purged} ${purged === 1 ? 'entry' : 'entries'} for good`);
+    }
+    const { entries } = await call('entries.list', { query: args._.join(' '), trash: true });
+    if (args.json) return console.log(JSON.stringify(entries, null, 2));
+    if (!entries.length) return info(c.dim('Trash is empty'));
+    const width = Math.min(36, Math.max(...entries.map((e) => e.title.length)));
+    for (const e of entries) {
+      const detail = e.type === 'apikey' ? e.envName || '' : e.username || '';
+      console.log(`${e.title.padEnd(width).slice(0, width)}  ${detail}  ${c.dim(`deleted ${new Date(e.deleted || e.updatedAt).toLocaleDateString()}`)}`);
+    }
+    info(c.dim(`Restore with: nspm restore <query>   —   empty with: nspm trash --empty`));
+  },
+
+  async restore(args) {
+    const query = args._.join(' ');
+    if (!query) die('Usage: nspm restore <query>');
+    const e = pickOne((await call('entries.list', { query, trash: true })).entries, query);
+    await call('entries.restore', { id: e.id });
+    info(c.green('✓ ') + `Restored ${e.title}${e.username ? ` (${e.username})` : ''}`);
+  },
+
+  async edit(args) {
+    const query = args._.join(' ');
+    if (!query) die('Usage: nspm edit <query> [--title t] [-u user] [--url u] [--tag t] [--notes n] [--password]');
+    const e = pickOne((await call('entries.list', { query })).entries, query);
+    const patch = {};
+    if (args.title !== undefined) patch.title = String(args.title);
+    if (args.u !== undefined || args.username !== undefined) patch.username = String(args.u ?? args.username);
+    if (args.url !== undefined) patch.urls = list(args.url);
+    if (args.tag !== undefined) patch.tags = list(args.tag);
+    if (args.notes !== undefined) patch.notes = String(args.notes);
+    if (args.password || args.secret) {
+      const key = e.type === 'apikey' ? 'secret' : 'password';
+      const value = process.stdin.isTTY ? await promptHidden(`New ${key} for ${e.title} (empty = generate): `) : (await readStdin()).replace(/\r?\n$/, '');
+      patch[key] = value || generate((await call('settings.get')).settings.generator);
+    }
+    if (!Object.keys(patch).length) die('Nothing to change. Pass --title, -u, --url, --tag, --notes or --password.');
+    const { entry } = await call('entries.update', { id: e.id, patch });
+    info(c.green('✓ ') + `Updated ${entry.title} (${Object.keys(patch).join(', ')})`);
+  },
+
+  async fav(args) {
+    const query = args._.join(' ');
+    if (!query) die('Usage: nspm fav <query>');
+    const e = pickOne((await call('entries.list', { query })).entries, query);
+    const { entry } = await call('entries.update', { id: e.id, patch: { favorite: !e.favorite } });
+    info(c.green('✓ ') + `${entry.title} is ${entry.favorite ? 'now a favorite' : 'no longer a favorite'}`);
+  },
+
+  async history(args) {
+    const query = args._.join(' ');
+    if (!query) die('Usage: nspm history <query> [--show]');
+    const picked = pickOne((await call('entries.list', { query })).entries, query);
+    const { entry } = await call('entries.get', { id: picked.id });
+    const hist = entry.history || [];
+    if (args.json) return console.log(JSON.stringify(hist, null, 2));
+    if (!hist.length) return info(c.dim(`No previous ${entry.type === 'apikey' ? 'secrets' : 'passwords'} for ${entry.title}`));
+    const mask = (v) => `${'•'.repeat(Math.min(16, v.length))} (${v.length} chars)`;
+    for (const h of hist) console.log(`${new Date(h.changedAt).toLocaleString()}  ${args.show ? h.value : c.dim(mask(h.value))}`);
+    if (!args.show) info(c.dim('Values are masked; add --show to print them.'));
   },
 
   async import(args) {
@@ -316,7 +393,7 @@ const commands = {
     const forward = (sig) => child.kill(sig);
     process.on('SIGINT', forward);
     process.on('SIGTERM', forward);
-    child.on('error', (e) => die(`${args.rest[0]}: ${e.message}`, 127));
+    child.on('error', (e) => fail(`${args.rest[0]}: ${e.message}`, 127));
     child.on('exit', (code, sig) => process.exit(code ?? (sig ? 128 : 1)));
   },
 
@@ -401,22 +478,52 @@ const commands = {
         info(`Last sync: ${s.lastSyncAt ? new Date(s.lastSyncAt).toLocaleString() : 'never'}${s.lastError ? c.red('  ' + s.lastError) : ''}`);
       }
     } catch (e) {
-      die(e.message);
+      die(e);
     }
   },
 
   async agent(args) {
-    if (args._[0] === 'stop') {
-      const info_ = readJson(paths().agent);
-      if (!info_?.pid) return info('Agent is not running');
+    const sub = args._[0];
+    const p = paths();
+    const stop = async () => {
+      const a = readJson(p.agent);
+      if (!a?.pid) return false;
       try {
-        process.kill(info_.pid, 'SIGTERM');
-        info(c.green('✓ ') + 'Agent stopped');
+        process.kill(a.pid, 'SIGTERM');
       } catch {
-        info('Agent is not running');
+        return false;
       }
+      // Wait for the port to close so a restart does not race the old process.
+      for (let i = 0; i < 50 && (await ping(a)); i++) await new Promise((r) => setTimeout(r, 100));
+      return true;
+    };
+    if (sub === 'status') {
+      const a = readJson(p.agent);
+      const alive = a?.port ? await ping(a) : false;
+      if (!alive) return info(`Agent is not running ${c.dim(`(starts on demand; ${p.agent})`)}`);
+      let health = {};
+      try {
+        health = await (await fetch(`http://127.0.0.1:${a.port}/health`, { signal: AbortSignal.timeout(1500) })).json();
+      } catch {}
+      info(`Agent running  pid ${a.pid}  port ${a.port}  version ${health.version || a.version || '?'}${a.version && health.version && a.version !== health.version ? c.yellow(` (agent.json says ${a.version})`) : ''}`);
+      if (health.version && health.version !== VERSION) info(c.yellow(`CLI is ${VERSION}; run nspm agent restart to pick up the new version.`));
+      info(c.dim(`Log: ${p.log}`));
       return;
     }
+    if (sub === 'stop') return info((await stop()) ? c.green('✓ ') + 'Agent stopped' : 'Agent is not running');
+    if (sub === 'restart') {
+      const was = await stop();
+      startAgentProcess(p);
+      const deadline = Date.now() + 10000;
+      let a;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 100));
+        a = readJson(p.agent);
+        if (a?.port && (await ping(a))) return info(c.green('✓ ') + `Agent ${was ? 'restarted' : 'started'} (pid ${a.pid}, port ${a.port})`);
+      }
+      die(`The nspm agent did not start (see ${p.log})`);
+    }
+    if (sub) die('Usage: nspm agent [status|stop|restart]');
     await runAgent({});
   },
 
@@ -441,20 +548,28 @@ const commands = {
   },
 };
 
-const ALIASES = { list: 'ls', search: 'ls', generate: 'gen', g: 'gen', open: 'ui', app: 'ui', remove: 'rm', delete: 'rm', '-h': 'help', '--help': 'help', '-v': 'version', '--version': 'version', exec: 'run' };
+const ALIASES = { favorite: 'fav', star: 'fav', hist: 'history', undelete: 'restore', update: 'edit', list: 'ls', search: 'ls', generate: 'gen', g: 'gen', open: 'ui', app: 'ui', remove: 'rm', delete: 'rm', '-h': 'help', '--help': 'help', '-v': 'version', '--version': 'version', exec: 'run' };
 
 export async function main(argv) {
   let [cmd, ...rest] = argv;
   cmd = ALIASES[cmd] || cmd || 'help';
   const fn = Object.hasOwn(commands, cmd) ? commands[cmd] : null;
-  if (!fn) die(`Unknown command "${cmd}". Run nspm help.`);
-  const args = parseArgs(rest, { boolean: ['c', 'copy', 'json', 'csv', 'all', 'y', 'g', 'generate', 'q', 'quiet', 'ambiguous'] });
+  const args = parseArgs(rest, { boolean: ['c', 'copy', 'json', 'csv', 'all', 'y', 'g', 'generate', 'q', 'quiet', 'ambiguous', 'empty', 'show', 'password', 'secret'] });
   try {
+    if (!fn) die(`Unknown command "${cmd}". Run nspm help.`);
     await fn(args);
   } catch (e) {
-    if (e.code === 'CANCELLED') process.exit(130);
-    die(e.message);
+    if (e.code === 'EXIT') return; // die() already printed and scheduled the exit
+    if (e.code !== 'CANCELLED') return fail(e.message);
+    process.exitCode = 130;
   }
-  // Short-lived commands should not hang on open handles (agent event streams etc).
-  if (!['agent', 'native-host', 'sync-server', 'run'].includes(cmd)) setTimeout(() => process.exit(process.exitCode || 0), 50).unref();
+  if (LONG_RUNNING.has(cmd)) return;
+  // Nothing in a short-lived command keeps the event loop alive (the agent client has no
+  // persistent handles; clipboard/open helpers are detached and unref'd), so the process ends
+  // on its own once stdout/stderr are drained. Wait for that drain before arming a last-resort
+  // exit, so output to a pipe is never truncated (pipes are asynchronous on Windows).
+  await flushStdio();
+  setTimeout(() => process.exit(process.exitCode || 0), 1000).unref();
 }
+
+const LONG_RUNNING = new Set(['agent', 'native-host', 'sync-server', 'run']);

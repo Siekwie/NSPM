@@ -7,9 +7,26 @@ const useColor = process.stdout.isTTY && !process.env.NO_COLOR;
 const wrap = (code) => (s) => (useColor ? `\x1b[${code}m${s}\x1b[0m` : String(s));
 export const c = { dim: wrap('2'), bold: wrap('1'), green: wrap('32'), red: wrap('31'), yellow: wrap('33'), cyan: wrap('36') };
 
+/**
+ * Print an error and end the process with `code`. The exit waits for stderr to be flushed
+ * (pipes are asynchronous on some platforms), so this throws an ExitSignal to stop the
+ * caller; main() swallows it. Pass an Error to rethrow an ExitSignal untouched.
+ */
 export function die(msg, code = 1) {
-  process.stderr.write(c.red('✗ ') + msg + '\n');
-  process.exit(code);
+  if (msg?.code === 'EXIT') throw msg;
+  fail(msg, code);
+  throw Object.assign(new Error(String(msg?.message ?? msg)), { code: 'EXIT', exitCode: code });
+}
+
+/** Like die() but returns: print the error and exit once stderr has been flushed. */
+export function fail(msg, code = 1) {
+  process.exitCode = code;
+  process.stderr.write(c.red('✗ ') + (msg?.message ?? msg) + '\n', () => process.exit(code));
+}
+
+/** Resolve once everything queued on stdout/stderr has reached the OS. */
+export function flushStdio() {
+  return Promise.all([process.stdout, process.stderr].map((s) => new Promise((r) => s.write('', r))));
 }
 
 export function info(msg) {
@@ -52,6 +69,8 @@ export function promptHidden(question) {
           return reject(Object.assign(new Error('Cancelled'), { code: 'CANCELLED' }));
         }
         if (ch === '\u007f' || ch === '\b') buf = buf.slice(0, -1);
+        else if (ch === '\u0015') buf = ''; // Ctrl+U clears the line
+        else if (ch === '\u0017') buf = buf.replace(/\S*\s*$/, ''); // Ctrl+W deletes the last word
         else if (ch >= ' ') buf += ch;
       }
     };

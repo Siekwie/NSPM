@@ -68,3 +68,68 @@ test('cli end to end: init, add, get, ls, developer workflow', () => {
   assert.equal(r.code, 0);
   assert.equal(nspm(['get', 'github']).code, 1);
 });
+
+test('cli: edit, fav, history, trash and restore', () => {
+  let r = nspm(['add', 'login', 'https://example.com/login', '-u', 'alice'], 'first-pw\n');
+  assert.equal(r.code, 0, r.err);
+
+  r = nspm(['edit', 'example', '-u', 'bob', '--tag', 'work']);
+  assert.equal(r.code, 0, r.err);
+  r = nspm(['edit', 'example', '--password'], 'second-pw\n');
+  assert.equal(r.code, 0, r.err);
+  assert.equal(nspm(['get', 'example']).out, 'second-pw');
+  assert.equal(nspm(['get', 'example', 'username']).out, 'bob');
+  assert.match(nspm(['ls', '--tag', 'work']).out, /example\.com/);
+
+  r = nspm(['history', 'example']);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(!r.out.includes('first-pw'), 'history is masked by default');
+  assert.match(nspm(['history', 'example', '--show']).out, /first-pw/);
+
+  r = nspm(['fav', 'example']);
+  assert.match(r.err, /now a favorite/);
+  assert.match(nspm(['fav', 'example']).err, /no longer/);
+
+  r = nspm(['rm', 'example', '-y']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(nspm(['get', 'example']).code, 1, 'trashed entries are not live');
+  r = nspm(['trash']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /example\.com/);
+  assert.ok(!r.out.includes('Invalid Date'), r.out);
+
+  r = nspm(['restore', 'example']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /Restored example\.com/);
+  assert.equal(nspm(['get', 'example']).out, 'second-pw');
+  assert.ok(!nspm(['trash']).out.includes('example.com'), 'restored entry left the trash');
+
+  nspm(['rm', 'example', '-y']);
+  r = nspm(['trash', '--empty', '-y']);
+  assert.match(r.err, /Deleted \d+ entr/);
+  assert.match(nspm(['trash']).err, /Trash is empty/);
+  assert.equal(nspm(['restore', 'example']).code, 1);
+});
+
+test('cli: piped output is complete and the process exits on its own', () => {
+  const r = nspm(['export']);
+  assert.equal(r.code, 0, r.err);
+  const data = JSON.parse(r.out);
+  assert.ok(Array.isArray(data.entries ?? data), 'export is complete JSON');
+  const t = Date.now();
+  assert.equal(nspm(['gen', '-l', '40']).out.length, 40);
+  assert.ok(Date.now() - t < 5000, 'gen exits promptly');
+  assert.equal(nspm(['bogus-command']).code, 1);
+});
+
+test('cli: agent status and restart', () => {
+  let r = nspm(['agent', 'status']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /Agent running\s+pid \d+\s+port \d+\s+version \d/);
+  const pid = +r.err.match(/pid (\d+)/)[1];
+  r = nspm(['agent', 'restart']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /Agent restarted/);
+  r = nspm(['agent', 'status']);
+  assert.notEqual(+r.err.match(/pid (\d+)/)[1], pid, 'a new agent process is running');
+});
