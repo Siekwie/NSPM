@@ -8,6 +8,7 @@ import { searchEntries, scoreText } from '../src/core/search.js';
 import { importCsv, importJson, parseCsv, exportCsv } from '../src/core/importers.js';
 import * as V from '../src/core/vault.js';
 import * as C from '../src/core/crypto.js';
+import { generateTotp } from '../src/core/totp.js';
 
 const FAST_KDF = { N: 2 ** 10 };
 
@@ -135,6 +136,42 @@ test('vault: CRUD, history, trash, capture classification', () => {
   assert.ok(d.entries[e.id].purged);
 });
 
+test('vault: trashed search results keep their deletion date', () => {
+  const d = V.emptyVault();
+  const e = V.addEntry(d, { url: 'https://github.com', username: 'me', password: 'one' }, 1000);
+  V.deleteEntry(d, e.id, 5000);
+  const [hit] = V.search(d, 'git', { trash: true });
+  assert.equal(hit.deleted, 5000);
+  assert.equal(V.summarize(hit).deleted, 5000);
+  assert.equal(V.search(d, 'git').length, 0, 'trashed entries stay out of the live list');
+  assert.equal(V.search(d, 'nope', { trash: true }).length, 0);
+});
+
+test('vault: TOTP is a login field; readField returns the current code', () => {
+  const d = V.emptyVault();
+  const e = V.addEntry(d, { url: 'https://github.com', username: 'me', password: 'pw', totp: 'jbsw y3dp ehpk 3pxp' });
+  assert.equal(e.totp, 'JBSWY3DPEHPK3PXP', 'bare secrets are stored normalised');
+  const uri = 'otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&digits=8';
+  const u = V.updateEntry(d, e.id, { totp: ` ${uri} ` });
+  assert.equal(u.totp, uri, 'URIs are stored as typed');
+  assert.equal(u.history.length, 0, 'changing the TOTP is not a password change');
+  assert.equal(V.summarize(u).hasTotp, true);
+  assert.equal(V.summarize(u).totp, undefined, 'summaries never carry the secret');
+  const code = V.readField(u, 'totp');
+  assert.match(code, /^\d{8}$/);
+  assert.equal(code, generateTotp(uri).code);
+  assert.equal(V.readField(u, 'otp'), code);
+  assert.equal(V.readField(u, 'totpSecret'), uri);
+  assert.equal(V.resolveReference(d, { item: 'github.com', field: 'totp' }).value, code);
+  assert.throws(() => V.buildEntry({ type: 'login', username: 'x', password: 'y', totp: 'not base32!' }), /Two-factor \(TOTP\) setup is not valid/);
+  assert.throws(() => V.buildEntry({ type: 'login', username: 'x', password: 'y', totp: 'otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP' }), /HOTP/);
+  const plain = V.addEntry(d, { url: 'https://a.com', username: 'u', password: 'p' });
+  assert.equal(plain.totp, '');
+  assert.equal(V.summarize(plain).hasTotp, false);
+  assert.throws(() => V.readField(plain, 'totp'), /no two-factor/);
+  assert.equal(V.updateEntry(d, e.id, { totp: '' }).totp, '', 'empty clears it');
+});
+
 test('vault: editing a trashed entry keeps it in the trash unless explicitly restored', () => {
   const d = V.emptyVault();
   const e = V.addEntry(d, { url: 'https://github.com', username: 'me', password: 'one' });
@@ -240,6 +277,28 @@ test('importers: chrome csv, bitwarden json, roundtrip', () => {
   const d = V.emptyVault();
   V.addEntry(d, r.entries[0]);
   assert.deepEqual(parseCsv(exportCsv(V.liveEntries(d)))[1].slice(2, 4), ['me', 'p"w']);
+});
+
+test('importers: TOTP columns land in the totp field, unparseable ones stay in the notes', () => {
+  const uri = 'otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP&issuer=GitHub';
+  const bwCsv = importCsv(`folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,0,login,GitHub,hi,,0,https://github.com,me,pw,${uri}\n,0,login,Old,,,0,https://old.com,me,pw,otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=3\n`);
+  assert.equal(bwCsv.format, 'bitwarden');
+  assert.equal(bwCsv.entries[0].totp, uri);
+  assert.equal(bwCsv.entries[0].notes, 'hi');
+  assert.equal(bwCsv.entries[1].totp, undefined);
+  assert.match(bwCsv.entries[1].notes, /^TOTP: otpauth:\/\/hotp/);
+  const bwJson = importJson(JSON.stringify({ items: [{ type: 1, name: 'A', notes: 'n', login: { username: 'u', password: 'p', totp: 'JBSWY3DPEHPK3PXP', uris: [] } }] }));
+  assert.equal(bwJson.entries[0].totp, 'JBSWY3DPEHPK3PXP');
+  assert.equal(bwJson.entries[0].notes, 'n');
+  // Our own export round-trips the field through JSON and CSV.
+  const d = V.emptyVault();
+  for (const input of bwCsv.entries) V.addEntry(d, input);
+  const back = importJson(JSON.stringify({ format: 'nspm-export', entries: V.liveEntries(d) }));
+  assert.equal(back.entries[0].totp, uri);
+  const csv = importCsv(exportCsv(V.liveEntries(d)));
+  assert.equal(csv.entries[0].totp, uri);
+  assert.equal(csv.entries[1].totp, undefined);
+  assert.equal(V.summarize(V.addEntry(V.emptyVault(), back.entries[0])).hasTotp, true);
 });
 
 test('crypto: encrypt/decrypt roundtrip, wrong password, tamper detection', async () => {

@@ -32,6 +32,16 @@ function weakIds(data) {
     .map((e) => e.id);
 }
 
+/** { code, expiresAt, period } for a login with a TOTP secret, otherwise undefined. */
+function totpOf(e) {
+  if (!e?.totp) return undefined;
+  try {
+    return V.totpCode(e);
+  } catch (err) {
+    throw new RpcError(`Two-factor code could not be computed: ${err.message}`, 'BAD_TOTP');
+  }
+}
+
 /** Build the handler table for an agent instance. */
 export function createMethods(agent) {
   const { store, sync } = agent;
@@ -86,7 +96,7 @@ export function createMethods(agent) {
     'entries.get': ({ id }) => {
       const e = V.getEntry(data(), need(id, 'id'));
       if (!e) throw new RpcError('Entry not found', 'NOT_FOUND');
-      return { entry: e, strength: e.password ? estimateStrength(e.password) : undefined };
+      return { entry: e, strength: e.password ? estimateStrength(e.password) : undefined, totp: totpOf(e) };
     },
     'entries.create': ({ entry }) => mutate((d) => ({ entry: V.addEntry(d, need(entry, 'entry')) })),
     'entries.update': ({ id, patch }) => mutate((d) => ({ entry: V.updateEntry(d, need(id, 'id'), patch || {}) })),
@@ -94,6 +104,17 @@ export function createMethods(agent) {
     'entries.restore': ({ id }) => mutate((d) => ({ entry: V.summarize(V.restoreEntry(d, need(id, 'id'))) })),
     'entries.emptyTrash': () => mutate((d) => ({ purged: V.purgeTrash(d, Date.now(), true) })),
     'entries.touch': ({ id }) => mutate((d) => ({ ok: !!V.touchEntry(d, need(id, 'id')) })),
+    // Current two-factor code: { code, expiresAt, period }. Counts as using the entry.
+    'totp.code': ({ id }) => {
+      const d = data();
+      const e = V.getEntry(d, need(id, 'id'));
+      if (!e) throw new RpcError('Entry not found', 'NOT_FOUND');
+      const totp = totpOf(e);
+      if (!totp) throw new RpcError('This entry has no two-factor (TOTP) secret', 'NOT_FOUND');
+      V.touchEntry(d, id);
+      store.save().catch(() => {});
+      return totp;
+    },
 
     // --- generator -------------------------------------------------------------------
     'generator.generate': ({ options } = {}) => {
@@ -124,7 +145,7 @@ export function createMethods(agent) {
       }
       V.touchEntry(d, id);
       store.save().catch(() => {});
-      return { username: e.username, password: e.password };
+      return { username: e.username, password: e.password, totp: totpOf(e) };
     },
     'site.capture': ({ url, username, password }) => {
       const d = data();

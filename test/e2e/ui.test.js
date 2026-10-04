@@ -48,6 +48,24 @@ test('vault app: create vault, add login and API key, search, lock/unlock', { sk
   await page.keyboard.press('Control+s');
   await page.locator('.row:has-text("github.com")').waitFor();
 
+  // Two-factor: paste the secret, save, and a live 6-digit code with a countdown appears.
+  await page.locator('[data-k="totp"]').waitFor();
+  await page.fill('[data-k="totp"]', 'jbsw y3dp ehpk 3pxp');
+  await page.keyboard.press('Control+s');
+  await page.locator('.toast:has-text("Saved")').waitFor();
+  await page.locator('.totp-box .totp-code').waitFor();
+  await page.waitForFunction(() => /^\d{3} \d{3}$/.test(document.querySelector('.totp-box .totp-code')?.textContent || ''));
+  await page.locator('.row:has-text("github.com") .badge:has-text("2FA")').waitFor();
+  assert.equal(await page.inputValue('[data-k="totp"]'), 'JBSWY3DPEHPK3PXP', 'bare secrets are normalised on save');
+  // Ctrl+Enter in the search box copies the code.
+  await page.fill('.search input', 'github');
+  await page.waitForFunction(() => document.querySelectorAll('.row').length === 1);
+  await page.press('.search input', 'Control+Enter');
+  await page.locator('.toast:has-text("2FA code copied")').waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^\d{6}$/);
+  await page.fill('.search input', '');
+  await page.waitForFunction(() => document.querySelectorAll('.row').length === 1);
+
   // API key: service + env var are detected from the pasted secret.
   await page.click('button:has-text("New")');
   await page.click('.type-tabs button:has-text("API key")');

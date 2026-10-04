@@ -5,6 +5,7 @@ import { siteKey, urlMatches, normalizeLoginUrl, displayHost, parseUrl, isUnsafe
 import { detectSecret, toEnvName, maskSecret } from './secrets.js';
 import { searchEntries } from './search.js';
 import { DEFAULT_OPTIONS as GENERATOR_DEFAULTS } from './generator.js';
+import { parseOtpAuth, generateTotp, isOtpAuthUri } from './totp.js';
 
 export const ENTRY_TYPES = ['login', 'apikey', 'note'];
 export const ACTIONS = ['autofill', 'save', 'generate'];
@@ -44,6 +45,18 @@ function normalizeTags(tags) {
   return [...new Set(list(tags).map((t) => t.toLowerCase().replace(/^#/, '')))];
 }
 
+function normalizeTotp(v) {
+  const raw = str(v, 4000).trim();
+  if (!raw) return '';
+  let parsed;
+  try {
+    parsed = parseOtpAuth(raw);
+  } catch (e) {
+    throw new Error(`Two-factor (TOTP) setup is not valid: ${e.message}`);
+  }
+  return isOtpAuthUri(raw) ? raw : parsed.secret;
+}
+
 /** Build a clean entry from user input, filling in smart defaults. */
 export function buildEntry(input = {}, now = Date.now()) {
   const type = ENTRY_TYPES.includes(input.type) ? input.type : input.secret != null && input.password == null ? 'apikey' : 'login';
@@ -68,6 +81,8 @@ export function buildEntry(input = {}, now = Date.now()) {
     e.password = str(input.password, 10000);
     e.urls = e.urls.map((u) => (parseUrl(u) ? normalizeLoginUrl(u) : u));
     if (!e.title) e.title = displayHost(e.urls[0]) || e.username || 'Login';
+    // Two-factor secret: the otpauth:// URI as pasted, or a bare secret in canonical base32.
+    e.totp = normalizeTotp(input.totp);
   } else if (type === 'apikey') {
     e.secret = str(input.secret, 100000).trim();
     const detected = detectSecret(e.secret);
@@ -170,6 +185,7 @@ export function summarize(e) {
   if (e.type === 'login') {
     s.username = e.username;
     s.hasPassword = !!e.password;
+    s.hasTotp = !!e.totp;
   }
   if (e.type === 'apikey') {
     s.service = e.service;
@@ -189,10 +205,17 @@ export function trashedEntries(data) {
 }
 
 export function search(data, query = '', { type, tag, limit, trash = false } = {}) {
-  let pool = trash ? trashedEntries(data).map((e) => ({ ...e, deleted: undefined })) : liveEntries(data);
+  // Trashed results keep their `deleted` timestamp so clients can show when it happened.
+  let pool = trash ? trashedEntries(data) : liveEntries(data);
   if (type) pool = pool.filter((e) => e.type === type);
   if (tag) pool = pool.filter((e) => e.tags?.includes(tag));
-  return searchEntries(pool, query, { limit });
+  return searchEntries(pool, query, { limit, includeDeleted: trash });
+}
+
+/** The current two-factor code of a login, or null when it has none. */
+export function totpCode(e, now = Date.now()) {
+  if (!e?.totp) return null;
+  return generateTotp(parseOtpAuth(e.totp), now);
 }
 
 /** Logins that apply to a page URL, best match first. */
@@ -291,7 +314,7 @@ export function updateSettings(data, patch, now = Date.now()) {
 
 // --- developer references ---------------------------------------------------------------
 
-const FIELD_ALIASES = { pass: 'password', pw: 'password', user: 'username', login: 'username', key: 'secret', token: 'secret', value: 'secret' };
+const FIELD_ALIASES = { pass: 'password', pw: 'password', user: 'username', login: 'username', key: 'secret', token: 'secret', value: 'secret', otp: 'totp', '2fa': 'totp', code: 'totp', totpsecret: 'totpsecret', otpsecret: 'totpsecret' };
 
 /** Find the entry a reference points at: id, exact title, env var name, then unique fuzzy match. */
 export function findByReference(data, item) {
@@ -320,6 +343,10 @@ export function readField(e, field) {
   if (f === 'notes') return e.notes ?? '';
   if (f === 'title') return e.title;
   if (f === 'env' || f === 'envname') return e.envName ?? '';
+  if (f === 'totp' || f === 'totpsecret') {
+    if (!e.totp) throw new Error(`Entry "${e.title}" has no two-factor (TOTP) secret`);
+    return f === 'totp' ? totpCode(e).code : e.totp;
+  }
   const custom = (e.fields || []).find((x) => x.name.toLowerCase() === f);
   if (custom) return custom.value;
   throw new Error(`Entry "${e.title}" has no field "${field}"`);

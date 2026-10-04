@@ -64,11 +64,11 @@ function haystacks(e) {
  * ("github work" finds the GitHub entry with username work@...).
  * Empty query: favourites, then most recently used, then most recently changed.
  */
-export function searchEntries(entries, query, { limit = Infinity, now = Date.now() } = {}) {
+export function searchEntries(entries, query, { limit = Infinity, now = Date.now(), includeDeleted = false } = {}) {
   const terms = norm(query).split(/\s+/).filter(Boolean);
   const results = [];
   for (const e of entries) {
-    if (e.deleted) continue;
+    if (e.deleted && !includeDeleted) continue;
     let total = 0;
     if (terms.length) {
       const hs = haystacks(e);

@@ -9,6 +9,7 @@ import { Agent, ping } from '../src/agent/server.js';
 import { AgentClient, connect } from '../src/agent/client.js';
 import { createSyncServer } from '../src/sync-server/server.js';
 import { readJson } from '../src/agent/paths.js';
+import { generateTotp } from '../src/core/totp.js';
 
 const KDF = { N: 2 ** 10 };
 const tmp = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `nspm-${name}-`));
@@ -100,6 +101,44 @@ test('browser flow: site state, fill guard, capture -> save -> update, policies'
   assert.deepEqual((await a.call('policy.list')).policies, [{ site: 'example.com', autofill: 'auto' }]);
   await a.call('policy.clear', { site: 'example.com' });
   assert.deepEqual((await a.call('policy.list')).policies, []);
+});
+
+test('totp: entries.get, totp.code and site.fill carry the current code', async () => {
+  const a = await startAgent();
+  await a.call('vault.init', { password: 'correct horse battery' });
+  const uri = 'otpauth://totp/Example:ann?secret=JBSWY3DPEHPK3PXP&issuer=Example';
+  const { entry } = await a.call('entries.create', { entry: { url: 'https://example.com/login', username: 'ann', password: 'pw', totp: uri } });
+  assert.equal(entry.totp, uri);
+  await assert.rejects(a.call('entries.create', { entry: { url: 'https://x.com', username: 'x', password: 'y', totp: 'nope!' } }), /TOTP/);
+
+  const got = await a.call('entries.get', { id: entry.id });
+  assert.match(got.totp.code, /^\d{6}$/);
+  assert.equal(got.totp.period, 30);
+  assert.ok(got.totp.expiresAt > Date.now());
+  // Deterministic check: the code is the one valid just before it expires.
+  assert.equal(got.totp.code, generateTotp(uri, got.totp.expiresAt - 1).code);
+
+  const direct = await a.call('totp.code', { id: entry.id });
+  assert.equal(direct.code, generateTotp(uri, direct.expiresAt - 1).code);
+  assert.equal((await a.call('entries.get', { id: entry.id })).entry.useCount, 1, 'totp.code counts as a use');
+
+  const filled = await a.call('site.fill', { url: 'https://example.com/', id: entry.id });
+  assert.equal(filled.password, 'pw');
+  assert.equal(filled.totp.code, generateTotp(uri, filled.totp.expiresAt - 1).code);
+  const st = await a.call('site.state', { url: 'https://example.com/' });
+  assert.equal(st.logins[0].hasTotp, true);
+  assert.equal(st.logins[0].totp, undefined);
+
+  const plain = (await a.call('entries.create', { entry: { url: 'https://plain.com', username: 'p', password: 'q' } })).entry;
+  assert.equal((await a.call('entries.get', { id: plain.id })).totp, undefined);
+  await assert.rejects(a.call('totp.code', { id: plain.id }), { code: 'NOT_FOUND' });
+  assert.equal((await a.call('site.fill', { url: 'https://plain.com/', id: plain.id })).totp, undefined);
+  await a.call('vault.lock');
+  await assert.rejects(a.call('totp.code', { id: entry.id }), { code: 'LOCKED' });
+  // The UI loads the TOTP module straight from the agent.
+  const res = await fetch(`${a.origin}/core/totp.js`);
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /generateTotpAsync/);
 });
 
 test('developer: import .env, resolve references, project secrets', async () => {

@@ -111,6 +111,26 @@ test('cli: edit, fav, history, trash and restore', () => {
   assert.equal(nspm(['restore', 'example']).code, 1);
 });
 
+test('cli: totp codes via nspm totp, nspm get <q> totp and edit --totp', () => {
+  let r = nspm(['add', 'login', 'https://2fa.example.com/login', '-u', 'two'], 'pw-2fa\n');
+  assert.equal(r.code, 0, r.err);
+  assert.equal(nspm(['totp', '2fa.example']).code, 1, 'no secret yet');
+  r = nspm(['edit', '2fa.example', '--totp', 'otpauth://totp/Example:two?secret=JBSWY3DPEHPK3PXP&issuer=Example']);
+  assert.equal(r.code, 0, r.err);
+  r = nspm(['totp', '2fa.example']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^\d{6}$/);
+  assert.match(r.err, /valid for \d+s/);
+  assert.match(nspm(['get', '2fa.example', 'totp']).out, /^\d{6}$/);
+  assert.equal(nspm(['get', '2fa.example', 'totpSecret']).out, 'otpauth://totp/Example:two?secret=JBSWY3DPEHPK3PXP&issuer=Example');
+  assert.match(nspm(['otp', '2fa.example', '--json']).out, /"code":"\d{6}"/);
+  assert.equal(nspm(['edit', '2fa.example', '--totp', 'garbage!']).code, 1, 'invalid secrets are refused');
+  r = nspm(['edit', '2fa.example', '--totp', '']);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(nspm(['totp', '2fa.example']).code, 1, 'cleared');
+  nspm(['rm', '2fa.example', '-y']);
+});
+
 test('cli: piped output is complete and the process exits on its own', () => {
   const r = nspm(['export']);
   assert.equal(r.code, 0, r.err);

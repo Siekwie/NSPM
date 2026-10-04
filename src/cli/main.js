@@ -20,10 +20,11 @@ ${c.bold('Everyday')}
   nspm gen [-l 24] [--words 5] [--pin 6] [--no-symbols] [-c]
                                   generate a password (no vault needed), -c copies it
   nspm ls [query] [--type login|key|note] [--tag t]
-  nspm get <query> [field] [-c]   print (or copy) a password / secret / any field
+  nspm get <query> [field] [-c]   print (or copy) a password / secret / any field (field "totp" = current 2FA code)
+  nspm totp <query> [-c]          print (or copy) the current two-factor code
   nspm add login <url> [-u user] [--generate]
   nspm add key <NAME> [--project p] [--service s]    secret is read from stdin or a prompt
-  nspm edit <query> [--title t] [-u user] [--url u] [--tag t] [--notes n] [--password]
+  nspm edit <query> [--title t] [-u user] [--url u] [--tag t] [--notes n] [--password] [--totp uri|secret]
   nspm fav <query>                toggle favorite
   nspm history <query> [--show]   previous passwords / secrets (masked unless --show)
   nspm rm <query>
@@ -313,7 +314,7 @@ const commands = {
     const width = Math.min(36, Math.max(...entries.map((e) => e.title.length)));
     for (const e of entries) {
       const detail = e.type === 'apikey' ? e.envName || '' : e.username || '';
-      console.log(`${e.title.padEnd(width).slice(0, width)}  ${detail}  ${c.dim(`deleted ${new Date(e.deleted || e.updatedAt).toLocaleDateString()}`)}`);
+      console.log(`${e.title.padEnd(width).slice(0, width)}  ${detail}  ${c.dim(`deleted ${new Date(e.deleted).toLocaleDateString()}`)}`);
     }
     info(c.dim(`Restore with: nspm restore <query>   —   empty with: nspm trash --empty`));
   },
@@ -328,7 +329,7 @@ const commands = {
 
   async edit(args) {
     const query = args._.join(' ');
-    if (!query) die('Usage: nspm edit <query> [--title t] [-u user] [--url u] [--tag t] [--notes n] [--password]');
+    if (!query) die('Usage: nspm edit <query> [--title t] [-u user] [--url u] [--tag t] [--notes n] [--password] [--totp uri|secret]');
     const e = pickOne((await call('entries.list', { query })).entries, query);
     const patch = {};
     if (args.title !== undefined) patch.title = String(args.title);
@@ -336,14 +337,31 @@ const commands = {
     if (args.url !== undefined) patch.urls = list(args.url);
     if (args.tag !== undefined) patch.tags = list(args.tag);
     if (args.notes !== undefined) patch.notes = String(args.notes);
+    // --totp <otpauth URI | base32 secret>; --totp "" or --no-totp removes it.
+    if (args.totp !== undefined) patch.totp = args.totp === true || args.totp === false ? '' : String(args.totp);
     if (args.password || args.secret) {
       const key = e.type === 'apikey' ? 'secret' : 'password';
       const value = process.stdin.isTTY ? await promptHidden(`New ${key} for ${e.title} (empty = generate): `) : (await readStdin()).replace(/\r?\n$/, '');
       patch[key] = value || generate((await call('settings.get')).settings.generator);
     }
-    if (!Object.keys(patch).length) die('Nothing to change. Pass --title, -u, --url, --tag, --notes or --password.');
+    if (!Object.keys(patch).length) die('Nothing to change. Pass --title, -u, --url, --tag, --notes, --totp or --password.');
     const { entry } = await call('entries.update', { id: e.id, patch });
     info(c.green('✓ ') + `Updated ${entry.title} (${Object.keys(patch).join(', ')})`);
+  },
+
+  async totp(args) {
+    const query = args._.join(' ');
+    if (!query) die('Usage: nspm totp <query> [-c]');
+    const { entries } = await call('entries.list', { query, type: 'login' });
+    const withCode = entries.filter((e) => e.hasTotp);
+    if (!withCode.length && entries.length) die(`No two-factor secret on ${entries[0].title}. Add one with: nspm edit "${entries[0].title}" --totp <otpauth-uri|secret>`);
+    const e = pickOne(withCode, query);
+    const { code, expiresAt } = await call('totp.code', { id: e.id });
+    const left = Math.max(1, Math.ceil((expiresAt - Date.now()) / 1000));
+    if (args.json) return console.log(JSON.stringify({ code, expiresAt, secondsLeft: left }));
+    const settings = (await call('settings.get')).settings;
+    output(code, { copy: args.c || args.copy, clearAfter: settings.clipboardClearSeconds, label: `${e.title} 2FA code` });
+    info(c.dim(`valid for ${left}s`));
   },
 
   async fav(args) {
@@ -548,7 +566,7 @@ const commands = {
   },
 };
 
-const ALIASES = { favorite: 'fav', star: 'fav', hist: 'history', undelete: 'restore', update: 'edit', list: 'ls', search: 'ls', generate: 'gen', g: 'gen', open: 'ui', app: 'ui', remove: 'rm', delete: 'rm', '-h': 'help', '--help': 'help', '-v': 'version', '--version': 'version', exec: 'run' };
+const ALIASES = { otp: 'totp', '2fa': 'totp', favorite: 'fav', star: 'fav', hist: 'history', undelete: 'restore', update: 'edit', list: 'ls', search: 'ls', generate: 'gen', g: 'gen', open: 'ui', app: 'ui', remove: 'rm', delete: 'rm', '-h': 'help', '--help': 'help', '-v': 'version', '--version': 'version', exec: 'run' };
 
 export async function main(argv) {
   let [cmd, ...rest] = argv;

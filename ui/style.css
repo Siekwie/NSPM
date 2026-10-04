@@ -219,6 +219,22 @@ label.check { display: inline-flex; gap: 6px; align-items: center; user-select: 
 .refbox span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .timestamps { margin-top: 16px; font-size: 12px; color: var(--muted); }
 
+/* Two-factor codes: live code with a countdown ring, refreshed every period. */
+.totp-box {
+  display: flex; align-items: center; gap: 10px; margin-top: 6px; padding: 8px 12px;
+  border-radius: 8px; background: var(--panel-2);
+}
+.totp-box .spacer { flex: 1; }
+.totp-code { font-family: var(--mono); font-size: 22px; font-weight: 600; letter-spacing: 2px; cursor: pointer; user-select: all; font-variant-numeric: tabular-nums; }
+.totp-secs { font-size: 12px; color: var(--muted); min-width: 28px; font-variant-numeric: tabular-nums; }
+.totp-ring {
+  width: 22px; height: 22px; border-radius: 50%; flex: none; position: relative;
+  background: conic-gradient(var(--accent) calc(var(--p, 0) * 1%), var(--line) 0);
+}
+.totp-ring.low { background: conic-gradient(var(--warn) calc(var(--p, 0) * 1%), var(--line) 0); }
+.totp-ring::after { content: ''; position: absolute; inset: 5px; border-radius: 50%; background: var(--panel-2); }
+.badge.totp { background: var(--accent-soft); color: var(--accent); }
+
 /* --- settings ------------------------------------------------------------------------- */
 .settings { grid-column: 2 / 4; overflow: auto; padding: 24px 32px 60px; }
 .settings h2 { font-size: 18px; margin: 0 0 4px; }

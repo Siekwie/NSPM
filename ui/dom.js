@@ -56,6 +56,7 @@ const PATHS = {
   code: 'M8 7l-5 5 5 5M16 7l5 5-5 5',
   cloud: 'M7 18a5 5 0 0 1-.7-9.9A7 7 0 0 1 19.6 10 4 4 0 0 1 18 18z',
   x: 'M6 6l12 12M18 6L6 18',
+  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
 };
 
 export function icon(name, extra = '') {

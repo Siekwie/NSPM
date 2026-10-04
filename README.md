@@ -49,6 +49,16 @@ Shortcuts: <kbd>Ctrl/⌘+Shift+K</kbd> opens the popup, <kbd>Ctrl/⌘+Shift+L</k
 - Every password change is kept in the entry's history, and deleted items go to a trash for 30 days, so nothing is lost by accident. The same from the terminal: `nspm history <query>`, `nspm trash`, `nspm restore <query>`.
 - The clipboard clears itself after 30 seconds (configurable).
 
+## Two-factor codes
+
+Logins can carry their TOTP secret, so the second factor is as close as the password. When a site offers an authenticator app, pick "can't scan the code" and paste the `otpauth://` URI or the secret key into the login's **Two-factor (TOTP)** field (`nspm edit github --totp <uri|secret>` from the terminal). From then on:
+
+- the app shows the current code with a countdown; <kbd>Ctrl+Enter</kbd> in the search box copies it, and logins with a code carry a **2FA** badge;
+- the extension popup has a *Copy 2FA code* button, and filling a login copies the code and shows it in the page (and fills it when the page already asks for one);
+- `nspm totp <query>` prints the code (`-c` copies it), and `nspm get <query> totp` or an `nspm://<entry>/totp` reference works anywhere a field does.
+
+Imports pick secrets up automatically (Bitwarden's `login_totp` / `login.totp`, any CSV with a `totp` column), and the JSON export keeps them.
+
 ## For developers
 
 API keys are a first-class entry type. Paste a key and NSPM detects the service and suggests the env var name (`sk_live_…` → Stripe, `STRIPE_SECRET_KEY`).

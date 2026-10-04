@@ -139,25 +139,48 @@
     lastValues.set(el, value);
   }
 
-  function fillCreds({ username, password }) {
+  function fillCreds({ username, password, totp }) {
+    const code = typeof totp === 'string' ? totp : totp?.code;
+    const done = () => (code && offerTotp(code), true);
     const { logins, creates, usernameOnly } = scan();
     const target = logins.find((l) => l.root.contains(document.activeElement)) || logins[0];
     if (target) {
       if (username && target.username && (!target.username.value || target.username.value !== username)) setValue(target.username, username);
       setValue(target.password, password);
-      return true;
+      return done();
     }
     if (usernameOnly && username) {
       setValue(usernameOnly, username);
-      return true;
+      return done();
     }
     // A change-password form: fill the current password field.
     const change = creates.find((c) => c.current);
     if (change) {
       setValue(change.current, password);
-      return true;
+      return done();
     }
     return false;
+  }
+
+  // --- two-factor codes ---------------------------------------------------------------------
+
+  const OTP_HINT = /otp|one.?time|2fa|totp|verification.?code|mfa|authenticat/i;
+  function findOtpField() {
+    return [...document.querySelectorAll('input')].find((i) => {
+      if (!isVisible(i) || isPasswordField(i) || !(TEXTISH.has(i.type) || i.type === 'number')) return false;
+      const ac = (i.getAttribute('autocomplete') || '').toLowerCase();
+      return ac === 'one-time-code' || OTP_HINT.test(attrs(i));
+    });
+  }
+
+  /** The login has a 2FA code: fill it if the page already asks for one, and show it so the user can type it. */
+  function offerTotp(code) {
+    const pretty = code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+    const field = findOtpField();
+    if (field) setValue(field, code);
+    // Needs a user gesture in most browsers; when it works, pasting is one less thing to type.
+    navigator.clipboard?.writeText(code).catch(() => {});
+    toast(field ? `2FA code ${pretty} filled` : `2FA code: ${pretty}`);
   }
 
   function fillGenerated(password, { focusedOnly = false } = {}) {

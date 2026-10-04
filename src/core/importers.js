@@ -1,6 +1,8 @@
 // Import from the formats people actually have lying around: the CSV that Chrome / Brave /
 // Edge export, Bitwarden, 1Password, LastPass, Firefox CSVs, and our own JSON export.
 
+import { parseOtpAuth } from './totp.js';
+
 export function parseCsv(text) {
   const rows = [];
   let row = [];
@@ -52,6 +54,21 @@ const COLUMNS = {
   type: ['type'],
 };
 
+/**
+ * A TOTP value from an export becomes the entry's `totp` field. Something we cannot parse
+ * (a counter-based HOTP URI, a mangled secret) is kept in the notes so nothing is lost.
+ */
+function withTotp(notes, totp) {
+  const t = String(totp || '').trim();
+  if (!t) return { notes };
+  try {
+    parseOtpAuth(t);
+    return { notes, totp: t };
+  } catch {
+    return { notes: [notes, `TOTP: ${t}`].filter(Boolean).join('\n') };
+  }
+}
+
 /** Convert a password-manager CSV export to entry inputs. Returns { entries, skipped, format }. */
 export function importCsv(text) {
   const rows = parseCsv(text);
@@ -79,8 +96,7 @@ export function importCsv(text) {
       skipped++;
       continue;
     }
-    const notes = [get('notes'), get('totp') ? `TOTP: ${get('totp')}` : ''].filter(Boolean).join('\n');
-    entries.push({ type: 'login', title: get('title'), urls: url ? [url] : [], username: get('username'), password, notes, tags: get('tags').replace(/[\\/]/g, ',') });
+    entries.push({ type: 'login', title: get('title'), urls: url ? [url] : [], username: get('username'), password, tags: get('tags').replace(/[\\/]/g, ','), ...withTotp(get('notes'), get('totp')) });
   }
   return { entries, skipped, format };
 }
@@ -103,7 +119,7 @@ export function importJson(text) {
           urls: (it.login.uris || []).map((u) => u.uri).filter(Boolean),
           username: it.login.username || '',
           password: it.login.password || '',
-          notes: [it.notes, it.login.totp ? `TOTP: ${it.login.totp}` : ''].filter(Boolean).join('\n'),
+          ...withTotp(it.notes || '', it.login.totp),
           tags,
           fields,
           favorite: !!it.favorite,
@@ -124,7 +140,7 @@ export function importAny(text, filename = '') {
 
 /** Chrome-compatible CSV export (so leaving is as easy as arriving). */
 export function exportCsv(entries) {
-  const rows = [['name', 'url', 'username', 'password', 'note']];
-  for (const e of entries) if (e.type === 'login') rows.push([e.title, e.urls[0] || '', e.username, e.password, e.notes]);
+  const rows = [['name', 'url', 'username', 'password', 'note', 'totp']];
+  for (const e of entries) if (e.type === 'login') rows.push([e.title, e.urls[0] || '', e.username, e.password, e.notes, e.totp || '']);
   return toCsv(rows);
 }

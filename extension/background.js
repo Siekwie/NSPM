@@ -287,6 +287,7 @@ async function connectionCheck() {
 async function fillInTab(tabId, id) {
   const frames = (await chrome.webNavigation.getAllFrames({ tabId })) || [{ frameId: 0, url: (await chrome.tabs.get(tabId)).url }];
   let filled = 0;
+  let totp;
   for (const f of frames) {
     if (!/^https?:/.test(f.url)) continue;
     let creds;
@@ -295,10 +296,14 @@ async function fillInTab(tabId, id) {
     } catch {
       continue;
     }
-    const r = await chrome.tabs.sendMessage(tabId, { type: 'fill-creds', ...creds }, { frameId: f.frameId }).catch(() => null);
-    if (r?.filled) filled++;
+    const r = await chrome.tabs.sendMessage(tabId, { type: 'fill-creds', ...creds, totp: creds.totp?.code }, { frameId: f.frameId }).catch(() => null);
+    if (r?.filled) {
+      filled++;
+      totp = creds.totp?.code;
+    }
   }
-  return { filled };
+  // The popup copies the 2FA code to the clipboard (it has the user gesture; this worker does not).
+  return { filled, totp };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

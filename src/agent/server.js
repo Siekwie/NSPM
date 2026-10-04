@@ -18,7 +18,7 @@ import { getSettings } from '../core/vault.js';
 const UI_DIR = path.join(ROOT, 'ui');
 const CORE_DIR = path.join(ROOT, 'src', 'core');
 // Browser-safe core modules the UI imports directly (generator, secret detection, ...).
-const CORE_PUBLIC = new Set(['generator.js', 'wordlist.js', 'secrets.js', 'domain.js', 'envfile.js', 'search.js']);
+const CORE_PUBLIC = new Set(['generator.js', 'wordlist.js', 'secrets.js', 'domain.js', 'envfile.js', 'search.js', 'totp.js']);
 const VERSION = readJson(path.join(ROOT, 'package.json'), {}).version || '0.0.0';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
 // Calls that should not count as "user activity" for auto-lock (background polling).

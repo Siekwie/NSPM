@@ -40,6 +40,7 @@ const PATHS = {
   external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
   key: 'M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 1 15 7z',
   note: 'M6 3h9l5 5v13H6zM14 3v6h6',
+  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
   plus: 'M12 5v14M5 12h14',
 };
 function icon(name) {
@@ -219,14 +220,27 @@ function entryRow(e, onSite = false, selected = false) {
   if (onSite && e.type === 'login') actions.push(h('button', { class: 'btn primary', onclick: () => fill(e) }, 'Fill'));
   if (e.type === 'login' && e.username) actions.push(h('button', { class: 'icon', title: 'Copy username', onclick: () => copy(e.username, 'Username') }, icon('user')));
   if (e.type !== 'note') actions.push(h('button', { class: 'icon', title: e.type === 'apikey' ? 'Copy secret' : 'Copy password', onclick: () => copySecret(e) }, icon('copy')));
+  if (e.hasTotp) actions.push(h('button', { class: 'icon', title: 'Copy 2FA code', onclick: () => copyTotp(e) }, icon('clock')));
   const sub = e.type === 'apikey' ? `${e.envName || ''} · ${e.masked || ''}` : e.type === 'note' ? 'Note' : [e.username, e.host].filter(Boolean).join(' · ');
   return h('div', { class: 'item' + (selected ? ' sel' : '') }, avatar(e), h('div', { class: 'meta' }, h('div', { class: 't' }, e.title), h('div', { class: 's' }, sub)), actions);
 }
 
 async function fill(e) {
   const r = await bg({ type: 'fill-entry', tabId: S.tab.id, id: e.id }).catch((ex) => (toast(ex.message, true), null));
-  if (r?.filled) window.close();
-  else if (r) toast('No login form found on this page — copied the password instead'), copySecret(e);
+  if (r?.filled) {
+    // The 2FA prompt usually comes next: have the code ready on the clipboard.
+    if (r.totp) await copy(r.totp, '2FA code').catch(() => {});
+    window.close();
+  } else if (r) toast('No login form found on this page — copied the password instead'), copySecret(e);
+}
+
+async function copyTotp(e) {
+  try {
+    const { code } = await rpc('totp.code', { id: e.id });
+    await copy(code, '2FA code');
+  } catch (ex) {
+    toast(ex.message, true);
+  }
 }
 
 async function copySecret(e) {

@@ -3,6 +3,7 @@
 import { generate, entropyOf, estimateStrength, DEFAULT_OPTIONS } from '/core/generator.js';
 import { detectSecret, toEnvName } from '/core/secrets.js';
 import { makeReference } from '/core/envfile.js';
+import { parseOtpAuth, generateTotpAsync, groupCode } from '/core/totp.js';
 import { h, clear, icon, avatar, timeAgo, colorize } from '/dom.js';
 
 // --- RPC ---------------------------------------------------------------------------------
@@ -192,6 +193,7 @@ function showExpired() {
 }
 
 function lockedNow() {
+  stopTotp();
   if (S.status && !S.status.locked) {
     S.status.locked = true;
     showUnlock();
@@ -367,16 +369,19 @@ function renderList() {
     return clear($.list, head, empty);
   }
   const rows = S.entries.map((e) => {
-    const sub = e.type === 'login' ? [e.username, e.host].filter(Boolean).join(' · ') : e.type === 'apikey' ? [e.envName, e.masked].filter(Boolean).join(' · ') : 'Secure note';
+    let sub = e.type === 'login' ? [e.username, e.host].filter(Boolean).join(' · ') : e.type === 'apikey' ? [e.envName, e.masked].filter(Boolean).join(' · ') : 'Secure note';
+    if (v === 'trash' && e.deleted) sub = [sub, `deleted ${timeAgo(e.deleted)}`].filter(Boolean).join(' · ');
     const badges = [];
     if (S.stats.reused.includes(e.id)) badges.push(h('span', { class: 'badge warn' }, 'reused'));
     else if (S.stats.weak.includes(e.id)) badges.push(h('span', { class: 'badge warn' }, 'weak'));
+    if (e.hasTotp) badges.push(h('span', { class: 'badge totp', title: 'Has a two-factor code' }, '2FA'));
     badges.push(expiryBadge(e));
     const actions = [];
     if (v === 'trash') actions.push(h('button', { class: 'btn sm', onclick: (ev) => (ev.stopPropagation(), restore(e.id)) }, icon('undo'), 'Restore'));
     else {
       if (e.type === 'login' && e.username) actions.push(h('button', { class: 'icon-btn', title: 'Copy username (Shift+Enter)', onclick: (ev) => (ev.stopPropagation(), copy(e.username, 'Username copied')) }, icon('user')));
       if (e.type !== 'note') actions.push(h('button', { class: 'icon-btn', title: `Copy ${e.type === 'apikey' ? 'secret' : 'password'} (Enter)`, onclick: (ev) => (ev.stopPropagation(), copySecret(e)) }, icon('copy')));
+      if (e.hasTotp) actions.push(h('button', { class: 'icon-btn totp-copy', title: 'Copy 2FA code (Ctrl+Enter)', onclick: (ev) => (ev.stopPropagation(), copyTotp(e)) }, icon('clock')));
       if (e.type === 'login' && e.urls?.[0]) actions.push(h('a', { class: 'icon-btn', title: 'Open site', href: e.urls[0], target: '_blank', rel: 'noopener noreferrer', onclick: (ev) => ev.stopPropagation() }, icon('external')));
     }
     const row = h(
@@ -429,6 +434,17 @@ async function copySecret(e) {
   if (!value) return toast('No password saved for this entry');
   await copy(value, entry.type === 'apikey' ? 'Secret copied' : 'Password copied');
   api('entries.touch', { id: e.id }).catch(() => {});
+}
+
+/** Copy the current two-factor code of an entry (fetched from the agent, so it counts as a use). */
+async function copyTotp(e) {
+  try {
+    const { code, expiresAt } = await api('totp.code', { id: e.id });
+    const left = Math.max(1, Math.ceil((expiresAt - Date.now()) / 1000));
+    await copy(code, `2FA code copied · valid ${left}s`);
+  } catch (err) {
+    if (err.code !== 'UNAUTHORIZED' && err.code !== 'LOCKED') toast(err.message, { error: true });
+  }
 }
 
 // --- detail / editor --------------------------------------------------------------------------
@@ -490,6 +506,7 @@ async function goBack() {
 
 function renderEmptyDetail() {
   $.saveBar = null;
+  stopTotp();
   clear(
     $.detail,
     h(
@@ -497,7 +514,7 @@ function renderEmptyDetail() {
       { class: 'empty' },
       h('p', {}, h('strong', {}, 'Shortcuts')),
       h('p', {}, h('kbd', {}, '/'), ' search  ', h('kbd', {}, '↑'), h('kbd', {}, '↓'), ' move  ', h('kbd', {}, 'Enter'), ' copy password'),
-      h('p', {}, h('kbd', {}, 'Shift+Enter'), ' copy username  ', h('kbd', {}, 'Ctrl+G'), ' copy new password'),
+      h('p', {}, h('kbd', {}, 'Shift+Enter'), ' copy username  ', h('kbd', {}, 'Ctrl+Enter'), ' copy 2FA code  ', h('kbd', {}, 'Ctrl+G'), ' copy new password'),
       h('p', {}, h('kbd', {}, 'Ctrl+N'), ' new  ', h('kbd', {}, 'Ctrl+S'), ' save  ', h('kbd', {}, 'Ctrl+L'), ' lock'),
     ),
   );
@@ -514,7 +531,7 @@ async function newEntry(type, preset = {}, { quiet = false } = {}) {
   S.reveal = { password: true, secret: true };
   markSelectedRow(null);
   const base = { type, title: '', urls: [], tags: [], fields: [], notes: '', favorite: false, history: [] };
-  if (type === 'login') Object.assign(base, { username: '', password: generate(S.gen) });
+  if (type === 'login') Object.assign(base, { username: '', password: generate(S.gen), totp: '' });
   if (type === 'apikey') Object.assign(base, { secret: '', envName: '', service: '', expiresAt: 0 });
   S.draft = { ...base, ...preset };
   S.original = null;
@@ -526,7 +543,7 @@ async function newEntry(type, preset = {}, { quiet = false } = {}) {
 function isDirty() {
   if (!S.draft) return false;
   if (S.draft.deleted) return false; // trashed entries are read-only
-  if (S.isNew) return !!(S.draft.title || S.draft.username || S.draft.secret || S.draft.notes || S.draft.urls?.length);
+  if (S.isNew) return !!(S.draft.title || S.draft.username || S.draft.secret || S.draft.notes || S.draft.totp || S.draft.urls?.length);
   return JSON.stringify(S.draft) !== JSON.stringify(S.original);
 }
 
@@ -566,9 +583,66 @@ function secretInput(key, placeholder = '') {
   return [input, eye, h('button', { class: 'icon-btn', title: 'Copy', onclick: () => copy(input.value, key === 'secret' ? 'Secret copied' : 'Password copied') }, icon('copy'))];
 }
 
+// --- two-factor codes ---------------------------------------------------------------------------
+// One live code at a time (the open entry). The secret never leaves the page: the code is
+// computed here with WebCrypto, refreshed every period, with a countdown ring.
+
+let totpTimer = null;
+function stopTotp() {
+  clearInterval(totpTimer);
+  totpTimer = null;
+}
+
+function totpBox(setup, entryId) {
+  let parsed;
+  try {
+    parsed = parseOtpAuth(setup);
+  } catch (e) {
+    return h('div', { class: 'hint warn' }, e.message);
+  }
+  const codeEl = h('span', { class: 'totp-code', title: 'Click to copy' }, '······');
+  const ring = h('span', { class: 'totp-ring', style: { '--p': '100' }, 'aria-hidden': 'true' });
+  const secs = h('span', { class: 'totp-secs' }, '');
+  let current = null;
+  const copyCode = async () => {
+    if (!current) return;
+    await copy(current.code, '2FA code copied');
+    if (entryId) api('entries.touch', { id: entryId }).catch(() => {});
+  };
+  codeEl.addEventListener('click', copyCode);
+  const box = h('div', { class: 'totp-box' }, ring, codeEl, secs, h('span', { class: 'spacer' }), h('button', { class: 'btn sm', onclick: copyCode }, icon('copy'), 'Copy code'));
+  const timer = setInterval(tick, 500);
+  totpTimer = timer;
+  let started = false;
+  async function tick() {
+    // The first tick runs before the box is in the DOM; afterwards a detached box stops itself.
+    if (started && !box.isConnected) return clearInterval(timer);
+    started = true;
+    const now = Date.now();
+    if (!current || now >= current.expiresAt) {
+      try {
+        current = await generateTotpAsync(parsed, now);
+      } catch (e) {
+        clearInterval(timer);
+        codeEl.textContent = '—';
+        secs.textContent = e.message;
+        return;
+      }
+      codeEl.textContent = groupCode(current.code);
+    }
+    const left = Math.max(0, (current.expiresAt - now) / 1000);
+    ring.style.setProperty('--p', String(Math.round((left / current.period) * 100)));
+    ring.classList.toggle('low', left < 6);
+    secs.textContent = `${Math.ceil(left)}s`;
+  }
+  tick();
+  return box;
+}
+
 function renderDetail() {
   const d = S.draft;
   if (!d) return renderEmptyDetail();
+  stopTotp();
   const trash = !!d.deleted;
   // Trashed entries are shown read-only: the only way out of the trash is Restore.
   const edit = (btn) => (trash ? null : btn);
@@ -601,6 +675,13 @@ function renderDetail() {
     pw[0].addEventListener('input', showStrength);
     showStrength();
     body.push(field('Password', [...pw, edit(regenBtn)], strength));
+    // Two-factor: paste the otpauth:// URI behind the QR code, or the secret shown next to it.
+    const totpInput = bind('totp', h('input', { type: 'text', class: 'mono', value: d.totp || '', placeholder: 'otpauth://totp/… URI or the secret key (e.g. JBSW Y3DP EHPK 3PXP)', autocomplete: 'off', spellcheck: 'false' }));
+    const saved = S.isNew ? '' : S.original?.totp || '';
+    const totpHint = saved
+      ? totpBox(saved, d.id)
+      : h('div', { class: 'hint' }, 'When a site offers an authenticator app, pick “can’t scan the code” and paste the key here. Codes then appear here, in the extension popup and with ', h('code', { class: 'inline' }, 'nspm totp'), '.');
+    body.push(field('Two-factor (TOTP)', [totpInput, d.totp ? h('button', { class: 'icon-btn', title: 'Copy secret', onclick: () => copy(totpInput.value, 'TOTP secret copied') }, icon('copy')) : null], totpHint));
   } else if (d.type === 'apikey') {
     const detected = h('div', { class: 'hint' });
     const sec = secretInput('secret', 'Paste the key or token');
@@ -950,7 +1031,8 @@ function onSearchKey(e) {
   else if (e.key === 'Enter') {
     const sel = S.entries.find((x) => x.id === S.selected);
     if (!sel) return;
-    if (e.shiftKey && sel.username) copy(sel.username, 'Username copied');
+    if ((e.ctrlKey || e.metaKey) && sel.hasTotp) copyTotp(sel);
+    else if (e.shiftKey && sel.username) copy(sel.username, 'Username copied');
     else if (sel.type !== 'note') copySecret(sel);
   } else if (e.key === 'Escape') {
     $.search.value = S.query = '';
