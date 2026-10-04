@@ -1,0 +1,25 @@
+{
+  "name": "nspm",
+  "version": "0.1.0",
+  "description": "A not-sucking password manager: local-first vault, fast UI, Chromium/Brave autofill and developer secrets.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "nspm": "bin/nspm.js"
+  },
+  "engines": {
+    "node": ">=20.11"
+  },
+  "files": [
+    "bin",
+    "src",
+    "ui",
+    "extension"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:e2e": "node --test test/e2e/*.test.js",
+    "build:ext": "node scripts/build-extension.js",
+    "check": "node scripts/build-extension.js --check && npm test"
+  }
+}

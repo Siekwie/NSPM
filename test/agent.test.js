@@ -1,0 +1,216 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { Agent } from '../src/agent/server.js';
+import { AgentClient } from '../src/agent/client.js';
+import { createSyncServer } from '../src/sync-server/server.js';
+import { readJson } from '../src/agent/paths.js';
+
+const KDF = { N: 2 ** 10 };
+const tmp = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `nspm-${name}-`));
+const agents = [];
+
+async function startAgent() {
+  const a = new Agent({ home: tmp('agent'), kdf: KDF });
+  await a.start();
+  agents.push(a);
+  return a;
+}
+
+after(async () => {
+  for (const a of agents) await a.stop();
+});
+
+test('init, unlock, lock and wrong password', async () => {
+  const a = await startAgent();
+  const c = new AgentClient(readJson(a.p.agent));
+  assert.deepEqual((await c.call('status')).initialized, false);
+  await c.call('vault.init', { password: 'correct horse battery' });
+  assert.equal((await c.call('status')).locked, false);
+  await c.call('entries.create', { entry: { url: 'https://github.com', username: 'me', password: 'pw1' } });
+  await c.call('vault.lock');
+  await assert.rejects(c.call('entries.list'), { code: 'LOCKED' });
+  await assert.rejects(c.call('vault.unlock', { password: 'nope' }), { code: 'WRONG_PASSWORD' });
+  await c.call('vault.unlock', { password: 'correct horse battery' });
+  const { entries, stats } = await c.call('entries.list', { query: 'git' });
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].password, undefined, 'list never contains secrets');
+  assert.equal(stats.total, 1);
+  // The vault file on disk contains no plaintext.
+  assert.ok(!fs.readFileSync(a.p.vault, 'utf8').includes('github'));
+});
+
+test('http auth: token required, cross-origin and DNS rebinding rejected', async () => {
+  const a = await startAgent();
+  const url = `http://127.0.0.1:${a.port}/rpc`;
+  const body = JSON.stringify({ method: 'status' });
+  assert.equal((await fetch(url, { method: 'POST', body })).status, 401);
+  assert.equal((await fetch(url, { method: 'POST', body, headers: { authorization: 'Bearer wrong' } })).status, 401);
+  const rebind = await new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port: a.port, path: '/rpc', method: 'POST', headers: { host: 'evil.com', authorization: `Bearer ${a.token}` } }, (res) => resolve(res.statusCode));
+    req.end(body);
+  });
+  assert.equal(rebind, 421);
+  // One-time UI link -> cookie session.
+  const link = a.createUiLink();
+  const r = await fetch(link, { redirect: 'manual' });
+  assert.equal(r.status, 302);
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  assert.match(r.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
+  assert.equal((await fetch(link, { redirect: 'manual' })).status, 403, 'links are single use');
+  const ok = await fetch(url, { method: 'POST', body, headers: { cookie, 'x-nspm': '1' } });
+  assert.equal(ok.status, 200);
+  assert.equal((await fetch(url, { method: 'POST', body, headers: { cookie } })).status, 401, 'custom header required');
+  assert.equal((await fetch(url, { method: 'POST', body, headers: { cookie, 'x-nspm': '1', origin: 'https://evil.com' } })).status, 401);
+  const page = await fetch(`http://127.0.0.1:${a.port}/`, { headers: { cookie } });
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
+});
+
+test('browser flow: site state, fill guard, capture -> save -> update, policies', async () => {
+  const a = await startAgent();
+  await a.call('vault.init', { password: 'correct horse battery' });
+  let st = await a.call('site.state', { url: 'https://accounts.example.com/login' });
+  assert.equal(st.site, 'example.com');
+  assert.equal(st.logins.length, 0);
+  assert.equal(st.policies.save.mode, 'ask');
+
+  let cap = await a.call('site.capture', { url: 'https://accounts.example.com/login', username: 'ann', password: 'pw1' });
+  assert.equal(cap.status, 'new');
+  const saved = await a.call('site.save', { url: 'https://accounts.example.com/login', username: 'ann', password: 'pw1' });
+  assert.equal(saved.action, 'created');
+  cap = await a.call('site.capture', { url: 'https://example.com/settings', username: 'ann', password: 'pw2' });
+  assert.equal(cap.status, 'update');
+  await a.call('site.save', { url: 'https://example.com', password: 'pw2', entryId: cap.entryId });
+  const full = await a.call('entries.get', { id: cap.entryId });
+  assert.equal(full.entry.password, 'pw2');
+  assert.equal(full.entry.history[0].value, 'pw1');
+
+  const filled = await a.call('site.fill', { url: 'https://example.com/login', id: cap.entryId });
+  assert.equal(filled.password, 'pw2');
+  await assert.rejects(a.call('site.fill', { url: 'https://evil.com/login', id: cap.entryId }), { code: 'FORBIDDEN' });
+
+  await a.call('policy.set', { url: 'https://example.com/login', action: 'autofill', mode: 'auto' });
+  st = await a.call('site.state', { url: 'https://example.com/' });
+  assert.deepEqual(st.policies.autofill, { mode: 'auto', remembered: true });
+  assert.deepEqual((await a.call('policy.list')).policies, [{ site: 'example.com', autofill: 'auto' }]);
+  await a.call('policy.clear', { site: 'example.com' });
+  assert.deepEqual((await a.call('policy.list')).policies, []);
+});
+
+test('developer: import .env, resolve references, project secrets', async () => {
+  const a = await startAgent();
+  await a.call('vault.init', { password: 'correct horse battery' });
+  const stripe = 'sk_test_' + 'z'.repeat(24);
+  const res = await a.call('dev.importEnv', {
+    project: 'acme',
+    vars: [
+      { key: 'PORT', value: '3000' },
+      { key: 'STRIPE_KEY', value: stripe },
+      { key: 'DB_PASSWORD', value: 'hunter22' },
+    ],
+  });
+  assert.equal(res.created, 2);
+  assert.deepEqual(Object.keys(res.refs), ['STRIPE_KEY', 'DB_PASSWORD']);
+  const again = await a.call('dev.importEnv', { project: 'acme', vars: [{ key: 'STRIPE_KEY', value: stripe }] });
+  assert.equal(again.reused, 1);
+  const { values } = await a.call('dev.resolve', { refs: [{ item: 'acme STRIPE_KEY', field: 'secret' }] });
+  assert.deepEqual(values, [stripe]);
+  const { vars } = await a.call('dev.secrets', { project: 'acme' });
+  assert.deepEqual(vars, { STRIPE_KEY: stripe, DB_PASSWORD: 'hunter22' });
+  const list = await a.call('entries.list', { type: 'apikey' });
+  assert.equal(list.entries[0].service !== undefined, true);
+  assert.ok(list.entries.every((e) => e.masked && !e.secret));
+});
+
+test('auto-lock after inactivity', async () => {
+  const a = await startAgent();
+  await a.call('vault.init', { password: 'correct horse battery' });
+  await a.call('settings.update', { patch: { autoLockMinutes: 1 } });
+  a.checkAutoLock(Date.now() + 30_000);
+  assert.ok(a.store.unlocked);
+  a.checkAutoLock(Date.now() + 61_000);
+  assert.ok(!a.store.unlocked);
+});
+
+test('change master password', async () => {
+  const a = await startAgent();
+  await a.call('vault.init', { password: 'first password' });
+  await assert.rejects(a.call('vault.changePassword', { current: 'bad', next: 'second password' }));
+  await a.call('vault.changePassword', { current: 'first password', next: 'second password' });
+  await a.call('vault.lock');
+  await assert.rejects(a.call('vault.unlock', { password: 'first password' }));
+  a.failures = 0;
+  await a.call('vault.unlock', { password: 'second password' });
+});
+
+test('import chrome csv skips duplicates', async () => {
+  const a = await startAgent();
+  await a.call('vault.init', { password: 'correct horse battery' });
+  const text = 'name,url,username,password\nGitHub,https://github.com/,me,pw\nX,https://x.com,a,b\n';
+  assert.equal((await a.call('import', { text, filename: 'Chrome Passwords.csv' })).imported, 2);
+  const again = await a.call('import', { text, filename: 'Chrome Passwords.csv' });
+  assert.equal(again.imported, 0);
+  assert.equal(again.duplicates, 2);
+  const exp = await a.call('export', { format: 'csv' });
+  assert.match(exp.text, /github\.com/);
+});
+
+test('sync: paid gate, two devices converge, password change propagates', async () => {
+  const dir = tmp('sync');
+  const server = createSyncServer({ dir, adminToken: 'admin' });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const free = server.store.upsertAccount({ email: 'free@x.io', months: 0 });
+    const pro = server.store.upsertAccount({ email: 'pro@x.io', months: 12 });
+
+    const A = await startAgent();
+    const B = await startAgent();
+    await A.call('vault.init', { password: 'shared master pw' });
+    await B.call('vault.init', { password: 'shared master pw' });
+
+    await assert.rejects(A.call('sync.configure', { url: base, token: free.token }), { code: 'PAYMENT_REQUIRED' });
+    assert.equal((await A.call('sync.status')).enabled, false, 'failed setup leaves sync off');
+
+    const e1 = (await A.call('entries.create', { entry: { url: 'https://a.com', username: 'u', password: 'p1' } })).entry;
+    await A.call('sync.configure', { url: base, token: pro.token });
+    // B already has its own local vault: linking needs the master password once.
+    await B.call('entries.create', { entry: { url: 'https://b.com', username: 'v', password: 'q1' } });
+    await assert.rejects(B.call('sync.configure', { url: base, token: pro.token }), { code: 'NEEDS_PASSWORD' });
+    await B.call('sync.now', { password: 'shared master pw' });
+    assert.equal((await B.call('entries.list')).entries.length, 2);
+    await A.call('sync.now');
+    assert.equal((await A.call('entries.list')).entries.length, 2);
+
+    // Concurrent edits converge; no password is lost.
+    await A.call('entries.update', { id: e1.id, patch: { password: 'p2-from-A' } });
+    await new Promise((r) => setTimeout(r, 5));
+    await B.call('entries.update', { id: e1.id, patch: { password: 'p3-from-B' } });
+    await A.call('sync.now');
+    await B.call('sync.now');
+    await A.call('sync.now');
+    const ea = (await A.call('entries.get', { id: e1.id })).entry;
+    const eb = (await B.call('entries.get', { id: e1.id })).entry;
+    assert.equal(ea.password, 'p3-from-B');
+    assert.equal(eb.password, 'p3-from-B');
+    assert.ok(ea.history.some((h) => h.value === 'p2-from-A'));
+
+    // The server only holds ciphertext.
+    const stored = fs.readFileSync(path.join(dir, 'vaults', fs.readdirSync(path.join(dir, 'vaults'))[0]), 'utf8');
+    assert.ok(!stored.includes('a.com') && !stored.includes('p3-from-B'));
+
+    // Password change on A reaches B: B must use the new password after locking.
+    await A.call('vault.changePassword', { current: 'shared master pw', next: 'brand new master' });
+    await A.call('sync.now');
+    await B.call('sync.now');
+    await B.call('vault.lock');
+    await B.call('vault.unlock', { password: 'brand new master' });
+    assert.equal((await B.call('entries.list')).entries.length, 2);
+  } finally {
+    server.close();
+  }
+});
